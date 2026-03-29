@@ -8,8 +8,8 @@
               Overview
             </p>
             <div class="buttons">
-              <b-button type="is-danger" @click="discard">Discard</b-button>
-              <b-button type="is-success" @click="save">Save</b-button>
+              <b-button type="is-danger" @click="discard" icon-pack="fas" icon-left="trash"/>
+              <b-button type="is-success" @click="save" icon-pack="fas" icon-left="save"/>
             </div>
           </header>
           <div class="card-content">
