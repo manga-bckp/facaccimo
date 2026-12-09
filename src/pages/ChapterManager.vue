@@ -1,6 +1,8 @@
 <template>
 <!-- eslint-disable vue/no-mutating-props -->
   <div>
+    <CloudImagePicker v-if="coverPicker" single :start="'manga/' + (series.title || name.replace(/\.json$/i, '')) + '/'"
+                      @close="coverPicker = false" @pick="(urls) => { series.cover = urls[0]; coverPicker = false; }"/>
     <!-- MangaBaka modal -->
     <div v-if="isSearching" class="modal-overlay" role="dialog" aria-modal="true" @click.self="isSearching = false">
       <div class="modal-card">
@@ -123,6 +125,7 @@
                   </div>
                   <div class="control" style="align-self: flex-end;">
                     <button class="btn-primary" @click="openMangaDex('cover')">Fetch cover</button>
+                    <button v-if="cloud" class="btn-primary" @click="coverPicker = true">Cloud cover</button>
                   </div>
                 </div>
               </section>
@@ -205,6 +208,8 @@ import Groups from "@/model/Groups";
 import MangaBaka from "@/model/MangaBaka";
 import MangaDex from "@/model/MangaDex";
 import CorsProxy from "@/CorsProxy";
+import CloudImagePicker from "@/components/CloudImagePicker";
+import { deploymentMode } from "@/cloud/auth";
 
 // Guard against a typo in the batch range locking up the tab.
 const MAX_BATCH = 500;
@@ -215,8 +220,11 @@ const EMPTY_GROUPS = { "": [""] };
 
 export default {
   name: 'ChapterManager',
+  components: { CloudImagePicker },
   data: function () {
     return {
+      cloud: deploymentMode === 'cloud',
+      coverPicker: false,
       checkedRows: [],
       isSearching: false,
       mbLoading: false,

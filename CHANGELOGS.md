@@ -1,5 +1,6 @@
 # Changelog
 
+12.09.2026 — Add cloud images to the chapter editor and covers: pick, upload, insert, replace and reorder pages with private previews, and keep unfinished page edits in drafts (src/components/CloudImagePicker.vue, src/collection/pageList.js, src/pages/ChapterEditor.vue, src/pages/ChapterManager.vue, src/App.vue)
 12.09.2026 — Checkpoint imports and migrations with saved corrections, resume them from a recovery page, and report publish results (src/pages/CollectionImport.vue, src/pages/RecoveryPage.vue, src/App.vue)
 12.09.2026 — Autosave unpublished series and chapter edits to the account and offer to restore them (src/cloud/seriesDraft.js, src/App.vue)
 12.09.2026 — Rebuild storage browser with virtualized grid, cached thumbnails, recursive search, destination picker, conflict policies, folder uploads and ZIP downloads (src/pages/StorageBrowser.vue, src/cloud/thumbs.js, src/cloud/transfer.js, src/cloud/zipDownload.js, src/cloud/api.js)

@@ -50,6 +50,7 @@
                   @resume-import="resumeImport" @resume-migration="resumeImport"/>
     <MaintenancePage v-if="page === MAINTENANCE_PAGE" :series="series" :repo-name="repoName" @close="page = SERIES_MANAGER_PAGE"/>
     <ChapterEditor v-if="page === CHAPTER_EDITOR_PAGE" :chapterKey="chapterKey" :chapter="chapter"
+                   :series-folder="seriesFolder" :working="restoredWorking" @working="onChapterWorking" @open-storage="openStorage"
                    @discard="discardChapter" @save="saveChapter" @loading="displayLoader"
                    @loaded="finishLoader"/>
   </div>
@@ -104,6 +105,11 @@ export default {
   computed: {
     draftLabel() {
       return { unsaved: 'Draft: unsaved changes', saving: 'Draft: saving…', saved: 'Draft saved to your account', failed: 'Draft: not saved', conflict: 'Draft: changed in another browser' }[this.draftStatus] || '';
+    },
+    // Storage folder suggested for the open series: its own name under manga/.
+    seriesFolder() {
+      const title = (this.selectedSeries && this.selectedSeries.title) || (this.fileName || '').replace(/\.json$/i, '');
+      return 'manga/' + (title ? title.replace(/[\\/]/g, ' ').trim() + '/' : '');
     },
     pageTitle() {
       if (this.page === SERIES_MANAGER_PAGE) {
@@ -481,13 +487,19 @@ export default {
       this.selectedSeries = Series.fromJson(found.series);
       this.dirty = true;
       if (found.openChapter && found.openChapter.key) {
-        this.goToChapter(found.openChapter.key, found.openChapter.chapter);
+        const c = found.openChapter.chapter || {};
+        this.goToChapter(found.openChapter.key, Chapter.fromJson({ [found.openChapter.key]: c })[found.openChapter.key] || null);
+        this.restoredWorking = found.openChapter.working || null;
       }
+    },
+    onChapterWorking(working) {
+      this.chapterWorking = working;
+      this.queueDraft();
     },
     queueDraft() {
       if (!this.draftSync || this.draftSync.fileName !== this.fileName || !this.selectedSeries) return;
       if (this.page !== CHAPTER_MANAGER_PAGE && this.page !== CHAPTER_EDITOR_PAGE) return;
-      const extra = this.page === CHAPTER_EDITOR_PAGE && this.chapter ? { openChapter: { key: this.chapterKey, chapter: plain(this.chapter) } } : {};
+      const extra = this.page === CHAPTER_EDITOR_PAGE && this.chapter ? { openChapter: { key: this.chapterKey, chapter: plain(this.chapter), working: this.chapterWorking } } : {};
       this.draftSync.schedule(plain(this.originalSeries), plain(this.selectedSeries), extra);
     },
     resumeImport(id) {
@@ -807,12 +819,16 @@ export default {
       // dirty is raised when an edit is actually saved (see saveChapter).
     },
     discardChapter() {
+      this.restoredWorking = null;
+      this.chapterWorking = null;
       this.page = CHAPTER_MANAGER_PAGE;
       this.restoreChapterScroll();
       // Preserve the series-level dirty flag: discarding an unsaved
       // chapter edit must not clear unsaved changes made elsewhere.
     },
     saveChapter(key, chapter) {
+      this.restoredWorking = null;
+      this.chapterWorking = null;
       this.selectedSeries.chapters[key] = chapter;
       // A chapter edit leaves the series with unsaved changes.
       this.dirty = true;
@@ -922,6 +938,8 @@ export default {
       MAINTENANCE_PAGE,
       RECOVERY_PAGE,
       resumeOperationId: '',
+      chapterWorking: null,
+      restoredWorking: null,
       draftStatus: '',
       draftError: '',
       HOME_PAGE: HOME_PAGE,

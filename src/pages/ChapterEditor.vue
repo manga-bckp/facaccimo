@@ -1,6 +1,7 @@
 <template>
 <!-- eslint-disable vue/no-mutating-props -->
   <div>
+    <CloudImagePicker v-if="picker" :start="seriesFolder" :single="picker.replace >= 0" @close="picker = null" @pick="onPick"/>
     <div class="modal-overlay" v-if="isImporting" role="dialog" aria-modal="true" @click.self="isImporting = false" @keydown.esc="isImporting = false">
       <div class="modal-card">
         <header class="modal-card-head">
@@ -91,6 +92,32 @@
                   <div class="control">
                     <textarea class="textarea" v-model="pages"></textarea>
                   </div>
+                  <div v-if="cloud" class="cloud-row">
+                    <label>Add
+                      <select v-model="addWhere" class="input inline-select" aria-label="Where to add pages">
+                        <option value="append">at the end</option>
+                        <option value="insert">before page</option>
+                        <option value="replace">replacing from page</option>
+                      </select></label>
+                    <input v-if="addWhere !== 'append'" v-model.number="addPosition" class="input narrow" type="number" min="1" aria-label="Page number">
+                    <button class="btn-primary" @click="openPicker(-1)">Cloud images</button>
+                    <button class="btn-cancel" @click="$emit('open-storage', seriesFolder)">Open storage folder</button>
+                    <button class="btn-cancel" @click="showList = !showList">{{ showList ? 'Hide' : 'Show' }} pages ({{ pageList.length }})</button>
+                  </div>
+                  <ol v-if="showList" class="page-list">
+                    <li v-for="(url, i) in pageList" :key="i + url">
+                      <img v-if="previewFor(url)" :src="previewFor(url)" :alt="'Page ' + (i + 1)">
+                      <div v-else class="ph"></div>
+                      <span class="page-url" :title="url">{{ i + 1 }}. {{ shortUrl(url) }}</span>
+                      <span class="page-actions">
+                        <button class="btn-cancel" :disabled="i === 0" :aria-label="'Move page ' + (i + 1) + ' up'" @click="setPages(movePage(pageList, i, i - 1))">↑</button>
+                        <button class="btn-cancel" :disabled="i === pageList.length - 1" :aria-label="'Move page ' + (i + 1) + ' down'" @click="setPages(movePage(pageList, i, i + 1))">↓</button>
+                        <button v-if="cloud" class="btn-cancel" @click="openPicker(i)">Replace</button>
+                        <button class="btn-cancel" :aria-label="'Remove page ' + (i + 1) + ' from this chapter'" @click="setPages(removePage(pageList, i))">Remove</button>
+                      </span>
+                    </li>
+                  </ol>
+                  <p v-if="showList" class="help">Removing a page only removes it from this chapter; the stored image is kept.</p>
                   <div class="has-text-right" style="margin-top: 8px;">
                     <button class="btn-primary" @click="openRedditDialog">Reddit Gallery</button>
                     <button class="btn-primary" @click="openGDriveDialog">Google Drive</button>
@@ -113,11 +140,26 @@ import Reddit from "@/Reddit";
 import GDrive from "@/GDrive";
 import Imgur from "@/Imgur";
 import PageProxy from "@/model/Proxy";
+import { markRaw } from "vue";
+import CloudImagePicker from "@/components/CloudImagePicker";
+import { backendUrl, cloudApi } from "@/cloud/api";
+import { deploymentMode } from "@/cloud/auth";
+import { objectPathFromGatewayUrl } from "@/collection/migrate";
+import { ThumbLoader } from "@/cloud/thumbs";
+import { addPages, movePage, removePage, toList, toText } from "@/collection/pageList";
 
 export default {
   name: 'ChapterEditor',
+  components: { CloudImagePicker },
+  emits: ['save', 'discard', 'loading', 'loaded', 'working', 'open-storage'],
   data: function () {
     return {
+      cloud: deploymentMode === 'cloud',
+      picker: null,
+      addWhere: 'append',
+      addPosition: 1,
+      showList: false,
+      previews: {},
       IMPORT_TYPE_REDDIT: 'reddit',
       IMPORT_TYPE_GDRIVE: 'gdrive',
       IMPORT_TYPE_IMGUR: 'imgur',
@@ -155,11 +197,30 @@ export default {
     // a save; used to show the discard confirmation only when there are
     // unsaved edits.
     this.savedFingerprint = this.computeFingerprint();
+    // Unfinished edits restored from a saved draft.
+    if (this.working && this.working.key === this.chapterKey) {
+      this.pages = this.working.pages;
+      this.groupName = this.working.groupName;
+      this.isProxy = !!this.working.isProxy;
+    }
+  },
+  created() {
+    if (this.cloud) this.loader = markRaw(new ThumbLoader({ sign: (paths) => cloudApi.sign(paths), concurrency: 4 }));
+  },
+  beforeUnmount() {
+    if (this.loader) this.loader.destroy();
+  },
+  computed: {
+    pageList() {
+      return toList(this.pages);
+    },
   },
   watch: {
     chapter() {
       this.beforeMount();
     },
+    pages() { this.reportWorking(); },
+    groupName() { this.reportWorking(); },
     isProxy(newVal, oldVal) {
       if (newVal && !oldVal) {
         this.pagesAtProxyOn = this.pages;
@@ -168,6 +229,36 @@ export default {
     }
   },
   methods: {
+    movePage,
+    removePage,
+    reportWorking() {
+      this.$emit('working', { key: this.chapterKey, pages: this.pages, groupName: this.groupName, isProxy: this.isProxy });
+    },
+    setPages(list) {
+      this.pages = toText(list);
+    },
+    shortUrl(url) {
+      const p = objectPathFromGatewayUrl(backendUrl, url);
+      return p ? 'cloud: ' + p.replace(/^manga\//, '') : url;
+    },
+    // Private images are previewed through short-lived signed URLs; others load directly.
+    previewFor(url) {
+      const path = this.cloud && objectPathFromGatewayUrl(backendUrl, url);
+      if (!path) return /^https?:\/\//.test(url) ? url : null;
+      if (this.previews[path]) return this.previews[path];
+      const ready = this.loader.want({ path }, (u) => { this.previews = { ...this.previews, [path]: u }; });
+      return ready;
+    },
+    openPicker(replaceIndex) {
+      this.picker = { replace: replaceIndex };
+    },
+    onPick(urls) {
+      const replace = this.picker.replace;
+      this.picker = null;
+      if (replace >= 0) this.setPages(addPages(this.pageList, urls.slice(0, 1), 'replace', replace + 1));
+      else this.setPages(addPages(this.pageList, urls, this.addWhere, this.addPosition));
+      this.showList = true;
+    },
     coerceVolume() {
       if (this.chapter && this.chapter.volume === null) {
         this.chapter.volume = '';
@@ -334,12 +425,23 @@ export default {
   },
   props: {
     chapter: Object,
-    chapterKey: String
+    chapterKey: String,
+    seriesFolder: { type: String, default: 'manga/' },
+    working: { type: Object, default: null }
   }
 }
 </script>
 
 <style scoped>
+  .cloud-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+  .inline-select { display: inline-block; width: auto; }
+  .narrow { width: 5em; }
+  .page-list { list-style: none; padding: 0; max-height: 60vh; overflow: auto; }
+  .page-list li { display: flex; gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--hair); }
+  .page-list img, .page-list .ph { width: 48px; height: 64px; object-fit: cover; background: rgba(127, 127, 127, .15); flex: none; }
+  .page-url { flex: 1; font-size: 12px; word-break: break-all; }
+  .page-actions { display: flex; gap: 4px; }
+  .page-actions .btn-cancel { padding: 4px 8px; }
   .is-italic {
     font-style: italic;
     color: var(--ink-3);
