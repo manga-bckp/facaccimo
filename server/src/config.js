@@ -22,7 +22,6 @@ function loadConfig(env = process.env) {
     imageKeys: [env.IMAGE_ACCESS_KEY, env.IMAGE_ACCESS_KEY_PREVIOUS]
       .map((k) => (k || '').trim())
       .filter((k) => k.length >= 16),
-    adminEmails: list(env.ADMIN_EMAILS).map((e) => e.toLowerCase()),
     adminUids: list(env.ADMIN_UIDS),
     appOrigins: list(env.APP_ORIGINS),
     gatewayOrigins: list(env.GATEWAY_ORIGINS || 'https://cubari.moe'),

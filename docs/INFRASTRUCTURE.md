@@ -43,7 +43,7 @@ These APIs have no standing cost by themselves:
 ```bash
 gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com \
   secretmanager.googleapis.com storage.googleapis.com iamcredentials.googleapis.com \
-  identitytoolkit.googleapis.com firebasehosting.googleapis.com
+  identitytoolkit.googleapis.com firebasehosting.googleapis.com firestore.googleapis.com
 ```
 
 ## 3. Private bucket (modify)
@@ -84,11 +84,51 @@ These grants are scoped to the one bucket and the one secret, not to the whole p
 2. Under **Authentication → Settings → Authorized domains**, keep `facaccimo-and-imgs-52763.web.app`, `facaccimo-and-imgs-52763.firebaseapp.com` and `facaccimo-and-imgs.firebaseapp.com`. Add `localhost` for development only.
 3. Under **Project settings → Your apps**, register a Web app if none exists. Copy `apiKey` and `appId` into `.env.production.local` (from `.env.example`). These are public identifiers, not secrets.
 
-Anyone with a Google account can sign in. Signing in grants nothing, because the backend authorizes only `ADMIN_EMAILS` (which must be verified) or `ADMIN_UIDS`.
+Anyone with a Google account can sign in. Signing in grants nothing: the backend authorizes only the Firebase UIDs in `ADMIN_UIDS`. E-mail addresses are not used for authorization.
 
-## 6. Deploy the backend (modify)
+## 6. Firestore, credential secrets and IAM (modify, before the first deploy)
 
-Run from the repository root:
+The backend keeps the GitHub token and Discord webhook in Secret Manager and never returns them to the browser.
+Create the secrets empty; the app adds the first version when you save a token in Settings.
+
+```bash
+gcloud firestore databases describe >/dev/null 2>&1 || gcloud firestore databases create --location=$REGION --type=firestore-native
+for S in FACACCIMO_GITHUB_PAT FACACCIMO_DISCORD_WEBHOOK; do
+  gcloud secrets describe $S >/dev/null 2>&1 || gcloud secrets create $S --replication-policy=automatic
+  for R in roles/secretmanager.secretAccessor roles/secretmanager.secretVersionAdder roles/secretmanager.secretVersionManager; do
+    gcloud secrets add-iam-policy-binding $S --member=serviceAccount:$SA --role=$R --condition=None >/dev/null
+  done
+done
+gcloud projects add-iam-policy-binding $PROJECT --member=serviceAccount:$SA --role=roles/datastore.user
+# Signed URLs (SIGNED_URLS=1): the service account signs as itself.
+gcloud iam service-accounts add-iam-policy-binding $SA --member=serviceAccount:$SA --role=roles/iam.serviceAccountTokenCreator
+```
+
+All commands above are idempotent: running them again changes nothing. IAM bindings must exist before `SIGNED_URLS=1` is deployed, otherwise signing fails.
+
+Deploy the Firestore rules (deny all client access; only the backend reads and writes):
+
+```bash
+firebase deploy --only firestore:rules --project $PROJECT
+```
+
+## 7. Deploy the backend (modify)
+
+### Owner UID bootstrap
+
+The backend refuses to start without `ADMIN_UIDS`. To find your UID before the first deploy, sign in once on the hosted app (step 8 can be done first; it works without a backend) or open Firebase console → **Authentication → Users** after signing in and copy the **User UID** column. A signed-in account that is not authorized also receives its UID in the `X-Facaccimo-Uid` response header of the 403.
+
+```bash
+OWNER_UID=<your Firebase User UID>
+```
+
+To change owners later without redeploying the code:
+
+```bash
+gcloud run services update facaccimo-backend --region=$REGION --update-env-vars=ADMIN_UIDS=$OWNER_UID
+```
+
+Run from the repository root (re-running deploys a new revision of the same service; it never creates a second one):
 
 ```bash
 gcloud run deploy facaccimo-backend --source=server --region=$REGION \
@@ -98,7 +138,7 @@ gcloud run deploy facaccimo-backend --source=server --region=$REGION \
   --cpu=1 --memory=512Mi --concurrency=80 --timeout=120 \
   --cpu-throttling \
   --set-secrets=IMAGE_ACCESS_KEY=FACACCIMO_IMAGE_ACCESS_KEY:latest \
-  --set-env-vars="^@^IMAGE_BUCKET=$BUCKET@FIREBASE_PROJECT_ID=$PROJECT@GOOGLE_CLOUD_PROJECT=$PROJECT@ADMIN_UIDS=<your Firebase UID>@FIRESTORE_ENABLED=1@SIGNED_URLS=1@APP_ORIGINS=https://facaccimo-and-imgs-52763.web.app,https://facaccimo-and-imgs-52763.firebaseapp.com@GATEWAY_ORIGINS=https://cubari.moe"
+  --set-env-vars="^@^IMAGE_BUCKET=$BUCKET@FIREBASE_PROJECT_ID=$PROJECT@GOOGLE_CLOUD_PROJECT=$PROJECT@ADMIN_UIDS=$OWNER_UID@FIRESTORE_ENABLED=1@SIGNED_URLS=1@APP_ORIGINS=https://facaccimo-and-imgs-52763.web.app,https://facaccimo-and-imgs-52763.firebaseapp.com@GATEWAY_ORIGINS=https://cubari.moe"
 ```
 
 - `--allow-unauthenticated` lets requests reach the container. The container then does its own authentication: Firebase ID tokens for `/api/*` and the image key for `/img/*`. Cubari and the extension can't present Google IAM credentials, so Cloud Run IAM can't do this job.
@@ -116,27 +156,7 @@ curl -s -o /dev/null -w '%{http_code}\n' $URL/img/manga/none.jpg   # 401
 
 Put `$URL` in `VUE_APP_BACKEND_URL` in `.env.production.local`.
 
-## 6a. Firestore, credential secrets and signed URLs (modify)
-
-The backend keeps the GitHub token and Discord webhook in Secret Manager and never returns them to the browser.
-Create the secrets empty; the app adds the first version when you save a token in Settings.
-
-```bash
-gcloud firestore databases create --location=$REGION --type=firestore-native   # skip if one exists
-for S in FACACCIMO_GITHUB_PAT FACACCIMO_DISCORD_WEBHOOK; do
-  gcloud secrets describe $S >/dev/null 2>&1 || gcloud secrets create $S --replication-policy=automatic
-  for R in roles/secretmanager.secretAccessor roles/secretmanager.secretVersionAdder roles/secretmanager.secretVersionManager; do
-    gcloud secrets add-iam-policy-binding $S --member=serviceAccount:$SA --role=$R
-  done
-done
-gcloud projects add-iam-policy-binding $PROJECT --member=serviceAccount:$SA --role=roles/datastore.user
-# Signed URLs (SIGNED_URLS=1): the service account signs as itself.
-gcloud iam service-accounts add-iam-policy-binding $SA --member=serviceAccount:$SA --role=roles/iam.serviceAccountTokenCreator
-```
-
-Get your UID for `ADMIN_UIDS` from Firebase console → Authentication → Users after signing in once. Production fails closed when it is empty.
-
-## 7. Deploy the frontend (modify)
+## 8. Deploy the frontend (modify)
 
 ```bash
 npm ci && npm run build

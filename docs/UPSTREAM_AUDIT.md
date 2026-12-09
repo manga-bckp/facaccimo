@@ -1,6 +1,6 @@
 # Upstream audit
 
-Audited 2026-12-09 on branch `modernize/zenvinny-integration`.
+Audited 2026-12-09 on branch `modernize/zenvinny-integration`, which has since been merged into `master` (published at `origin/master`).
 
 ## Repository state
 

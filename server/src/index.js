@@ -17,7 +17,7 @@ const config = loadConfig();
 const missing = [];
 if (!config.bucket) missing.push('IMAGE_BUCKET');
 if (!config.projectId) missing.push('GOOGLE_CLOUD_PROJECT');
-if (!config.adminEmails.length && !config.adminUids.length) missing.push('ADMIN_UIDS');
+if (!config.adminUids.length) missing.push('ADMIN_UIDS');
 if (!config.appOrigins.length) missing.push('APP_ORIGINS');
 if (missing.length) {
   console.error('Missing required configuration: ' + missing.join(', '));

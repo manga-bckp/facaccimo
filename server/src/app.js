@@ -130,10 +130,8 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
       limiter.fail(req);
       throw new HttpError(401, 'Invalid or expired ID token');
     }
-    const email = (claims.email || '').toLowerCase();
-    const byUid = config.adminUids.includes(claims.uid);
-    const byEmail = !!email && claims.email_verified === true && config.adminEmails.includes(email);
-    if (!byUid && !byEmail) throw new HttpError(403, 'Account is not authorized');
+    // Only owner UIDs are authorized; e-mail addresses are not used.
+    if (!config.adminUids.includes(claims.uid)) throw new HttpError(403, 'Account is not authorized', { 'X-Facaccimo-Uid': claims.uid });
     return claims;
   }
 

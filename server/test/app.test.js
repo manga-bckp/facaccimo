@@ -76,7 +76,7 @@ async function start(overrides = {}) {
     IMAGE_BUCKET: 'b',
     IMAGE_ACCESS_KEY: KEY,
     IMAGE_ACCESS_KEY_PREVIOUS: OLD_KEY,
-    ADMIN_EMAILS: 'Owner@Example.com',
+    ADMIN_UIDS: 'u1',
     APP_ORIGINS: APP,
     AUTH_FAILURES_PER_MINUTE: '5',
     ...overrides.env,

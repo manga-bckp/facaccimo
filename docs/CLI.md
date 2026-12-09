@@ -1,0 +1,47 @@
+# Command-line bulk migration
+
+For large collections (tens of thousands of images) the command-line tool is faster and more robust than the browser importer. It uses the same detection rules, storage layout and checks. It never writes to the collection folder, never overwrites stored objects, never commits or pushes, and uses no service-account key file.
+
+## Prerequisites (Windows PowerShell)
+
+```powershell
+winget install Google.CloudSDK
+gcloud auth login
+gcloud config set project facaccimo-and-imgs
+cd $env:USERPROFILE\Documents\GitHub\facaccimo
+npm install
+```
+
+Your own Google account needs write access to the bucket (`roles/storage.objectAdmin` on `kanashii-images`). The tool gets a short-lived token from `gcloud auth print-access-token`; alternatively set `$env:FACACCIMO_GCS_TOKEN`.
+
+## 1. Scan (read-only, no network)
+
+```powershell
+npm run migrate -- scan "$env:USERPROFILE\Documents\GitHub\manga"
+```
+
+Prints series, chapters, images and exclusions (`.git`, `.github`, `.gitignore`, `.gitattributes`, `Thumbs.db`, `desktop.ini`, `.DS_Store`, `.noxml`, `details.json` as metadata) and writes a JSON report listing anything that needs review.
+
+## 2. Dry run, then upload
+
+```powershell
+npm run migrate -- upload "$env:USERPROFILE\Documents\GitHub\manga" --bucket kanashii-images --dry-run
+npm run migrate -- upload "$env:USERPROFILE\Documents\GitHub\manga" --bucket kanashii-images --concurrency 4
+```
+
+- Objects are stored at `manga/<path relative to the collection>`; never `manga/manga/`.
+- Every upload sends its MD5; Cloud Storage rejects corrupted bytes. `ifGenerationMatch=0` means an existing object is never overwritten: a different file at the same path is reported as a conflict.
+- Progress, speed and ETA are printed every 2 seconds. Checksums and finished files are checkpointed in `facaccimo-upload-state.json`. If the run stops (Ctrl+C, network, expired token), run the same command again: unchanged files are not re-hashed and stored files are skipped.
+- ZIP/CBZ chapters are extracted with the same size, ratio and path-traversal limits as the browser.
+
+## 3. Series JSON
+
+```powershell
+npm run migrate -- json "$env:USERPROFILE\Documents\GitHub\manga" --bucket kanashii-images --gateway https://<backend URL> --existing <folder with your current series JSON> --out .\migration-out
+```
+
+Writes new series files, updated files for matched series, and `migrated-<name>.json` for existing JSON whose GitHub image URLs can all be pointed at stored objects (unrelated URLs, extra properties and manual metadata are preserved). Ambiguous matches are only reported. Review the output, then publish through the app (Collection import → Publish) or commit it yourself.
+
+## Rollback
+
+Nothing is deleted: original GitHub-hosted images stay where they are. To roll back published JSON, revert the commit in the series repository; the previous URLs work again immediately.

@@ -1,0 +1,29 @@
+# Live acceptance test (one small series)
+
+Run after deployment. Use a short series (1–3 chapters). Record pass/fail for each step.
+
+1. Open the hosted app and sign in with Google; the owner account reaches the home page.
+2. Sign in with a different Google account in a private window: it is refused (403).
+3. Save the GitHub token in Settings; reload; the token is not shown, only "stored".
+4. Open the series repository; the series list loads.
+5. Collection import: pick the small series folder; review shows correct chapters, cover and exclusions.
+6. Upload; progress completes, no failures.
+7. Upload again: everything reported as already stored.
+8. Publish the series JSON; the commit appears on GitHub.
+9. Open the series in Cubari with the userscript installed: every page loads.
+10. Same in the Android extension.
+11. Open the image URL without the key: 401.
+12. Storage browser: thumbnails appear for the series folder.
+13. Rename one page; reload the Cubari chapter: the page still loads (alias).
+14. Move the chapter folder to another folder; Cubari still loads all pages.
+15. Move it back; still loads.
+16. Try to delete a moved page: a second confirmation warns about aliases.
+17. Create an empty folder; reload; it is still listed.
+18. Download the chapter as ZIP; it opens and has every page.
+19. Chapter editor: insert a cloud image at position 2, reorder, save; Cubari shows the new order.
+20. Edit a title, close the tab without saving, reopen: the draft is offered and restores the edit.
+21. Interrupt a folder move (close the tab mid-way); the Recovery page offers to resume; resume completes.
+22. Import metadata from MangaBaka with "Only missing fields"; filled fields stay unchanged.
+23. Import chapter titles from MangaDex; pages and groups are unchanged.
+24. Publish with Discord configured: one notification arrives; a failed publish sends none.
+25. Maintenance page: costs shown in BRL against R$60, measured values labelled as measured.
