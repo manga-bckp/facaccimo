@@ -40,7 +40,7 @@
               Chapter
             </p>
             <div class="buttons">
-              <b-button type="is-danger" @click="discard" icon-pack="fas" icon-left="trash"/>
+              <b-button type="is-danger" @click="discard" icon-pack="fas" icon-left="eject"/>
               <b-button type="is-success" @click="save" icon-pack="fas" icon-left="save"/>
             </div>
           </header>
