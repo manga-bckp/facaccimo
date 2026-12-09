@@ -16,6 +16,7 @@
         <span>{{ appName }}</span>
         <span aria-hidden="true">/</span>
         <b>{{ repoName || 'not connected' }}</b>
+        <CloudAccount/>
       </div>
       <h1 class="page-title">{{ pageTitle }}</h1>
       <p class="page-sub" v-if="pageSub">{{ pageSub }}</p>
@@ -43,6 +44,7 @@ import Chapter from "@/model/Chapter";
 import ChapterEditor from "@/pages/ChapterEditor";
 import DiscordWebhook from "./DiscordWebhook";
 import CorsProxy from "@/CorsProxy";
+import CloudAccount from "@/components/CloudAccount";
 
 const HOME_PAGE = 'home';
 const SERIES_MANAGER_PAGE = 'seriesManager';
@@ -54,6 +56,7 @@ export default {
   name: 'App',
   components: {
     ChapterEditor,
+    CloudAccount,
     ChapterManager,
     HomePage,
     SeriesManager

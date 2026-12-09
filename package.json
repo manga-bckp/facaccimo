@@ -9,28 +9,30 @@
     "proxy": "node dev-cors-proxy.js",
     "test": "vue-cli-service test:unit",
     "test:watch": "vue-cli-service test:unit --watch",
-    "start": "vue-cli-service build --dest desktop-wrapper/dist && cd desktop-wrapper && npm run start"
+    "start": "vue-cli-service build --dest desktop-wrapper/dist && cd desktop-wrapper && npm run start",
+    "test:server": "npm --prefix server test"
   },
   "dependencies": {
     "@isomorphic-git/lightning-fs": "^4.6.0",
     "buffer": "^5.7.1",
     "core-js": "^3.22.8",
+    "firebase": "^13.4.0",
     "github-api": "^3.4.0",
     "isomorphic-git": "^1.17.3",
     "naive-ui": "^2.38.0",
     "vue": "^3.4.0"
   },
   "devDependencies": {
-    "@vue/cli-plugin-unit-jest": "~5.0.8",
-    "@vue/vue3-jest": "^27.0.0",
-    "@vue/test-utils": "^2.0.0",
-    "babel-jest": "^27.0.0",
     "@babel/eslint-parser": "^7.23.0",
+    "@vicons/ionicons5": "^0.12.0",
     "@vue/cli-plugin-babel": "~5.0.8",
     "@vue/cli-plugin-eslint": "~5.0.8",
+    "@vue/cli-plugin-unit-jest": "~5.0.8",
     "@vue/cli-service": "~5.0.8",
     "@vue/compiler-sfc": "^3.4.0",
-    "@vicons/ionicons5": "^0.12.0",
+    "@vue/test-utils": "^2.0.0",
+    "@vue/vue3-jest": "^27.0.0",
+    "babel-jest": "^27.0.0",
     "eslint": "^8.56.0",
     "eslint-plugin-vue": "^9.20.0"
   },
@@ -79,6 +81,10 @@
     "collectCoverageFrom": [
       "src/model/**/*.js",
       "src/*Utils.js"
+    ],
+    "testPathIgnorePatterns": [
+      "/node_modules/",
+      "<rootDir>/server/"
     ]
   },
   "engines": {
