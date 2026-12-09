@@ -34,6 +34,18 @@ export async function cloudRequest(path, { method = 'GET', body, query, signal }
   }
 }
 
+export function documentPageUrl(id, page) {
+  return `${backendUrl}/doc/${encodeURIComponent(id)}/${page}`;
+}
+
+// Owner-only preview of a document page (thumbnails in the browser).
+export async function documentPagePreview(id, page, { signal } = {}) {
+  const token = await idToken();
+  const res = await fetch(`${backendUrl}/api/documents/${encodeURIComponent(id)}/pages/${page}`, { headers: { Authorization: `Bearer ${token}` }, signal });
+  if (!res.ok) throw new CloudApiError(res.status, `Page ${page} failed (${res.status})`);
+  return res.blob();
+}
+
 export function gatewayUrl(objectPath) {
   return `${backendUrl}/img/${objectPath.split('/').map(encodeURIComponent).join('/')}`;
 }
@@ -51,5 +63,12 @@ export const cloudApi = {
   aliases: (path) => cloudRequest('/api/aliases', { query: { path } }),
   resolveAliases: (paths) => cloudRequest('/api/aliases/resolve', { method: 'POST', body: { paths } }),
   createFolder: (path) => cloudRequest('/api/folders', { method: 'POST', body: { path } }),
+  indexDocument: (path, render) => cloudRequest('/api/documents', { method: 'POST', body: { path, render } }),
+  documents: (query) => cloudRequest('/api/documents', { query }),
+  document: (id) => cloudRequest(`/api/documents/${encodeURIComponent(id)}`),
+  reindexDocument: (id, opts = {}) => cloudRequest(`/api/documents/${encodeURIComponent(id)}/reindex`, { method: 'POST', body: opts }),
+  clearDocumentCache: (id) => cloudRequest(`/api/documents/${encodeURIComponent(id)}/cache`, { method: 'DELETE' }),
+  originalDocument: (id) => cloudRequest(`/api/documents/${encodeURIComponent(id)}/original`),
+  documentStats: () => cloudRequest('/api/documents/stats'),
   search: (prefix, q, pageToken, opts = {}) => cloudRequest('/api/search', { query: { prefix, q, pageToken }, signal: opts.signal }),
 };

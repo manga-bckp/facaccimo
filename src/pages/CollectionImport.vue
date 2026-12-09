@@ -15,14 +15,14 @@
       </div>
       <p v-if="op" class="help">Progress is saved to your account ({{ op.saveState }}).</p>
       <template v-if="phase === 'select'">
-        <p>Select your whole <b>manga</b> folder, one series folder, or ZIP/CBZ archives. Nothing is renamed: storage keeps the
+        <p>Select your whole <b>manga</b> folder, one series folder, or archives and PDFs (ZIP, CBZ, RAR, CBR, 7Z, CB7, PDF). Nothing is renamed: storage keeps the
           original folder and file names under <code>manga/</code>, and chapter numbers only appear in the published JSON.</p>
         <div class="drop" :class="{ over: dragging }" @dragover.prevent="dragging = true" @dragleave="dragging = false" @drop.prevent="onDrop">
           Drop folders or archives here
         </div>
         <p>
           <label class="btn-primary file-btn">Choose folder<input type="file" webkitdirectory multiple hidden @change="onPick"></label>
-          <label class="btn-cancel file-btn">Choose files or archives<input type="file" multiple accept="image/*,.zip,.cbz" hidden @change="onPickFiles"></label>
+          <label class="btn-cancel file-btn">Choose files or archives<input type="file" multiple accept="image/*,.zip,.cbz,.rar,.cbr,.7z,.cb7,.pdf" hidden @change="onPickFiles"></label>
         </p>
         <p class="help">To resume an interrupted import, choose the same folder again: files already in storage are detected by checksum and skipped.</p>
       </template>
@@ -44,6 +44,11 @@
             <option value="replace">Replace its pages</option>
             <option value="append">Append new pages</option>
             <option value="group">Add as a separate group</option>
+          </select>
+          <label class="label" for="ci-mode">Archives and PDFs</label>
+          <select id="ci-mode" v-model="storageMode" class="input">
+            <option value="native">Store intact, serve pages (native)</option>
+            <option value="extracted">Extract images before upload (ZIP/CBZ only)</option>
           </select>
           <label class="label" for="ci-conc">Parallel uploads</label>
           <input id="ci-conc" v-model.number="concurrency" class="input narrow" type="number" min="1" max="12">
@@ -79,7 +84,10 @@
                 <td><input class="input narrow" v-model.number="a.number" type="number" step="any"></td>
                 <td>{{ a.volume }}</td><td>{{ a.title }}</td><td></td>
                 <td><code>{{ a.path }}</code></td><td>archive</td>
-                <td class="help">Extracted to <code>{{ archiveFolder(a) }}/</code></td>
+                <td class="help" v-if="modeFor(a) === 'native'">Stored intact; pages served from <code>{{ a.path }}</code><span v-if="docs[a.path]"> · {{ docs[a.path].status === 'ready' ? docs[a.path].pageCount + ' pages' : docs[a.path].error || docs[a.path].status }}</span>
+                  <select v-model="a.mode" class="input inline" :aria-label="'Storage mode for ' + a.path"><option :value="undefined">Default</option><option value="native">Native</option><option v-if="extractable(a)" value="extracted">Extract</option></select></td>
+                <td class="help" v-else>Extracted to <code>{{ archiveFolder(a) }}/</code>
+                  <select v-model="a.mode" class="input inline" :aria-label="'Storage mode for ' + a.path"><option :value="undefined">Default</option><option value="native">Native</option><option value="extracted">Extract</option></select></td>
               </tr>
             </tbody>
           </table>
@@ -108,6 +116,10 @@
         </table>
         <template v-if="phase === 'done'">
           <p v-if="stats.failed"><button class="btn-primary" @click="retry">Retry {{ stats.failed }} failed</button></p>
+          <p v-if="Object.values(docs).some((d) => d.status === 'failed')">
+            <button class="btn-primary" @click="retryIndexing">Retry indexing {{ Object.values(docs).filter((d) => d.status === 'failed').length }} document(s)</button>
+            <span class="help">Uploaded documents are kept; indexing runs again without uploading.</span>
+          </p>
           <div v-if="conflicts.length">
             <p><b>{{ conflicts.length }}</b> files differ from what is already stored at the same path.</p>
             <button class="btn-danger" @click="resolveAll('replace')">Replace all</button>
@@ -161,7 +173,7 @@
 
 <script>
 import { markRaw } from 'vue';
-import { detectCollection, normalizePaths, parseChapterName } from '@/collection/detect';
+import { detectCollection, normalizePaths, parseChapterName, EXTRACTABLE_EXTENSIONS, extensionOf } from '@/collection/detect';
 import { readArchive } from '@/collection/archives';
 import { buildSeriesJson, parseDetails, seriesFileName, matchExistingSeries } from '@/collection/buildSeries';
 import { planMigration, referencedRepoPaths, parseGitHubImageUrl } from '@/collection/migrate';
@@ -189,6 +201,8 @@ export default {
       plan: null,
       showExcluded: false,
       policy: uploads.chapterPolicy || 'skip',
+      storageMode: uploads.storageMode || 'native',
+      docs: {},
       concurrency: uploads.concurrency || 4,
       stats: {},
       queue: null,
@@ -272,7 +286,46 @@ export default {
       return h ? `${h}h ${m}m` : `${m}m ${s % 60}s`;
     },
     archiveFolder(a) {
-      return a.path.replace(/\.(zip|cbz)$/i, '');
+      return a.path.replace(/\.(zip|cbz|rar|cbr|7z|cb7|pdf)$/i, '');
+    },
+    extractable(a) {
+      return EXTRACTABLE_EXTENSIONS.has(extensionOf(a.path));
+    },
+    // Per-archive choice, else the import-wide default; only ZIP/CBZ can be extracted in the browser.
+    modeFor(a) {
+      const mode = a.mode || this.storageMode;
+      return mode === 'extracted' && this.extractable(a) ? 'extracted' : 'native';
+    },
+    // Indexes uploaded archives/PDFs and turns each into a chapter of document page references.
+    async indexDocuments(uploadedPaths) {
+      for (const s of this.plan.series.filter((x) => x.include)) {
+        for (const a of s.archives.filter((x) => x.include && this.modeFor(x) === 'native')) {
+          const objectPath = PREFIX + a.path;
+          if (!uploadedPaths.has(objectPath)) {
+            this.docs = { ...this.docs, [a.path]: { status: 'not uploaded' } };
+            continue;
+          }
+          this.extracting = a.path;
+          try {
+            const doc = await cloudApi.indexDocument(objectPath);
+            this.docs = { ...this.docs, [a.path]: { id: doc.id, status: doc.status, pageCount: doc.pageCount, warnings: doc.warnings, skipped: doc.skipped.length } };
+            const info = parseChapterName(a.path.split('/').pop());
+            const folder = this.archiveFolder(a);
+            s.chapters = s.chapters.filter((c) => c.document !== doc.id);
+            s.chapters.push({
+              folder: folder.slice(s.name.length + 1), number: a.number ?? info.number ?? (s.archives.length === 1 && !s.chapters.length ? 1 : null), volume: a.volume || '', title: a.title || '',
+              group: '', kind: 'chapter', include: true, notes: doc.warnings || [], document: doc.id,
+              pages: Array.from({ length: doc.pageCount }, (_, i) => `doc:${doc.id}/${i + 1}`),
+            });
+          } catch (e) {
+            // The upload stays; indexing can be retried without uploading again.
+            this.docs = { ...this.docs, [a.path]: { status: 'failed', error: e.message } };
+            this.$message.error(`${a.path}: ${e.message}`);
+          }
+        }
+      }
+      this.extracting = '';
+      this.checkpoint({ context: { ...((this.op && this.op.state.context) || {}), documents: this.docs } });
     },
     guard(e) {
       e.preventDefault();
@@ -424,7 +477,10 @@ export default {
       const tasks = [];
       for (const s of this.plan.series.filter((x) => x.include)) {
         if (s.cover) tasks.push({ path: PREFIX + s.cover, file: this.files.get(s.cover), size: this.files.get(s.cover).size, label: `${s.name} cover` });
-        for (const c of s.chapters.filter((x) => x.include)) {
+        for (const a of s.archives.filter((x) => x.include && this.modeFor(x) === 'native')) {
+          tasks.push({ path: PREFIX + a.path, file: this.files.get(a.path), size: this.files.get(a.path).size, label: `${s.name} ${a.path.split('/').pop()}` });
+        }
+        for (const c of s.chapters.filter((x) => x.include && !x.document)) {
           for (const p of c.pages) tasks.push({ path: PREFIX + p, file: this.files.get(p), size: this.files.get(p).size, label: `${s.name} ch ${c.number ?? c.suggestedNumber}` });
         }
       }
@@ -433,12 +489,13 @@ export default {
       await this.extractArchives(queue);
       await running;
       await queue.run();
+      await this.indexDocuments(this.uploadedPaths());
       this.finish();
     },
     // Archives are read one at a time and their pages queued as they come out.
     async extractArchives(queue) {
       for (const s of this.plan.series.filter((x) => x.include)) {
-        for (const a of s.archives.filter((x) => x.include)) {
+        for (const a of s.archives.filter((x) => x.include && this.modeFor(x) === 'extracted')) {
           this.extracting = a.path;
           try {
             const { images } = await readArchive(this.files.get(a.path));
@@ -455,6 +512,13 @@ export default {
         }
       }
       this.extracting = '';
+    },
+    uploadedPaths() {
+      return new Set(this.queue.tasks.filter((t) => t.status === STATUS.DONE || (t.status === STATUS.SKIPPED && t.note === 'Already uploaded')).map((t) => t.path));
+    },
+    async retryIndexing() {
+      await this.indexDocuments(this.uploadedPaths());
+      this.finish();
     },
     cancel() {
       this.queue.cancel();
@@ -476,7 +540,11 @@ export default {
       const failedCount = this.queue.tasks.filter((t) => t.status === STATUS.FAILED || t.status === STATUS.CONFLICT).length;
       this.checkpoint({ phase: failedCount ? 'uploaded with problems' : 'uploaded, not published', status: failedCount ? 'failed' : 'running' });
       if (this.op) this.op.flush();
-      const ok = new Set(this.queue.tasks.filter((t) => t.status === STATUS.DONE || (t.status === STATUS.SKIPPED && t.note === 'Already uploaded')).map((t) => t.path));
+      const ok = this.uploadedPaths();
+      // Document pages count as stored once the document is indexed and ready.
+      Object.values(this.docs).filter((d) => d.status === 'ready').forEach((d) => {
+        for (let i = 1; i <= d.pageCount; i++) ok.add(`doc:${d.id}/${i}`);
+      });
       const taken = new Set(this.existing.map((e) => e.name));
       this.results = [];
       for (const s of this.plan.series.filter((x) => x.include)) {

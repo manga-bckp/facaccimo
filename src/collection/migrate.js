@@ -39,6 +39,24 @@ export function gatewayUrl(base, objectPath) {
   return `${String(base).replace(/\/+$/, '')}/img/${objectPath.split('/').map(encodeURIComponent).join('/')}`;
 }
 
+// Reader URL of one page of a natively hosted archive or PDF.
+export function documentPageUrl(base, documentId, page) {
+  return `${String(base).replace(/\/+$/, '')}/doc/${encodeURIComponent(documentId)}/${page}`;
+}
+
+// Page references inside import plans: object paths, or "doc:<id>/<page>".
+export function parseDocumentRef(ref) {
+  const m = /^doc:([A-Za-z0-9_-]{16})\/(\d+)$/.exec(String(ref));
+  return m ? { id: m[1], page: Number(m[2]) } : null;
+}
+
+export function documentIdFromUrl(base, url) {
+  const prefix = `${String(base).replace(/\/+$/, '')}/doc/`;
+  if (typeof url !== 'string' || !url.startsWith(prefix)) return null;
+  const m = /^([A-Za-z0-9_-]{16})\/(\d+)$/.exec(url.slice(prefix.length));
+  return m ? { id: m[1], page: Number(m[2]) } : null;
+}
+
 export function objectPathFromGatewayUrl(base, url) {
   const prefix = `${String(base).replace(/\/+$/, '')}/img/`;
   if (typeof url !== 'string' || !url.startsWith(prefix)) return null;

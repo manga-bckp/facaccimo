@@ -3,7 +3,10 @@
 // folder and filenames, and only the Cubari JSON gets normalized numbers.
 
 export const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'jfif', 'png', 'webp', 'avif', 'gif']);
-export const ARCHIVE_EXTENSIONS = new Set(['zip', 'cbz']);
+// Archives and PDFs: stored intact and served page by page (native mode), or
+// extracted to individual images before upload (ZIP/CBZ only, extracted mode).
+export const ARCHIVE_EXTENSIONS = new Set(['zip', 'cbz', 'rar', 'cbr', '7z', 'cb7', 'pdf']);
+export const EXTRACTABLE_EXTENSIONS = new Set(['zip', 'cbz']);
 const EXCLUDED_NAMES = new Set(['.git', '.github', 'thumbs.db', 'desktop.ini', '.ds_store', '__macosx', '.gitignore', '.gitattributes']);
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
@@ -50,7 +53,7 @@ export function exclusionReason(path) {
 
 // Parses a folder (or archive) name into chapter information.
 export function parseChapterName(name) {
-  const base = name.replace(/\.(zip|cbz)$/i, '').trim();
+  const base = name.replace(/\.(zip|cbz|rar|cbr|7z|cb7|pdf)$/i, '').trim();
   const out = { number: null, volume: null, title: '', extra: EXTRA_RE.test(base) };
   const only = NUM_ONLY_RE.exec(base);
   if (only) {

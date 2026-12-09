@@ -1,4 +1,4 @@
-import { gatewayUrl } from './migrate.js';
+import { gatewayUrl, documentPageUrl, parseDocumentRef } from './migrate.js';
 import { chapterKey } from './detect.js';
 
 export const CHAPTER_POLICIES = ['skip', 'replace', 'append', 'group'];
@@ -36,7 +36,11 @@ export function buildSeriesJson(plan, { existing = null, policy = 'skip', upload
   const json = existing ? JSON.parse(JSON.stringify(existing)) : { title: '', description: '', artist: '', author: '', cover: '', chapters: {} };
   json.chapters = json.chapters && typeof json.chapters === 'object' ? json.chapters : {};
   const report = { added: [], replaced: [], appended: [], grouped: [], skipped: [], incomplete: [] };
-  const url = (p) => gatewayUrl(gatewayBase, storagePrefix + p);
+  const url = (p) => {
+    const doc = parseDocumentRef(p);
+    return doc ? documentPageUrl(gatewayBase, doc.id, doc.page) : gatewayUrl(gatewayBase, storagePrefix + p);
+  };
+  const stored = (p) => (parseDocumentRef(p) ? uploaded(p) : uploaded(storagePrefix + p));
 
   // Never overwrite filled-in metadata; only fill blanks.
   const fill = (field, value) => {
@@ -53,7 +57,7 @@ export function buildSeriesJson(plan, { existing = null, policy = 'skip', upload
     if (ch.include === false) continue;
     const key = chapterKey(ch);
     const label = `${key}${ch.group ? ` [${ch.group}]` : ''}`;
-    if (!ch.pages.length || !ch.pages.every((p) => uploaded(storagePrefix + p))) {
+    if (!ch.pages.length || !ch.pages.every(stored)) {
       report.incomplete.push(label);
       continue;
     }

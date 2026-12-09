@@ -1,5 +1,6 @@
 # Changelog
 
+12.09.2026 — Import archives and PDFs natively (stored intact, indexed, published as page URLs) or extracted, per import or per archive, with indexing retry; detect RAR, CBR, 7Z, CB7 and PDF chapters (src/pages/CollectionImport.vue, src/collection/detect.js, src/collection/buildSeries.js, src/collection/migrate.js, src/cloud/api.js, tests/unit/collection/documents.spec.js)
 12.09.2026 — Host ZIP/CBZ, RAR/CBR, 7Z/CB7 and PDF documents natively: stable document IDs, range-read ZIP pages, one-pass solid archive extraction, isolated PDF rendering with lossless embedded JPEG extraction, bounded caches and processing limits, authorized page endpoints (server/src/documents/, server/src/app.js, server/src/config.js, server/src/index.js, server/test/documents.test.js, server/package.json)
 12.09.2026 — Reserve moved-away paths so a new object stored there can never change what published URLs show; reclaim is explicit (server/src/app.js, server/test/aliases.test.js)
 12.09.2026 — Reorder infrastructure setup (Firestore API, secrets and IAM before deploy, rules deploy, owner UID bootstrap, idempotent commands), add CLI guide, acceptance test and requirement audit (docs/INFRASTRUCTURE.md, docs/CLI.md, docs/ACCEPTANCE.md, docs/PROGRESS.md, docs/UPSTREAM_AUDIT.md)
