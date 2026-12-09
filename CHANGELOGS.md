@@ -1,5 +1,8 @@
 # Changelog
 
+12.09.2026 — Add storage maintenance page with usage, orphan, missing-image, duplicate and BRL cost reports (src/collection/maintenance.js, src/pages/MaintenancePage.vue, src/App.vue)
+12.09.2026 — Add storage browser with signed thumbnails, rename, move, delete and upload (src/pages/StorageBrowser.vue, src/App.vue)
+12.09.2026 — Add collection import and series migration page with batch publish (src/collection/buildSeries.js, src/pages/CollectionImport.vue, src/GitHubUtils.js, src/App.vue)
 12.09.2026 — Add bounded-memory ZIP/CBZ reader with zip-bomb and traversal protection (src/collection/archives.js)
 12.09.2026 — Add resumable, deduplicating direct-to-storage upload queue (src/cloud/uploader.js, src/cloud/api.js, server/src/app.js)
 12.09.2026 — Add Tampermonkey userscript that loads private gateway images on cubari.moe (integrations/cubari-userscript/)

@@ -18,6 +18,12 @@
         <b>{{ repoName || 'not connected' }}</b>
         <CloudAccount/>
       </div>
+      <nav v-if="mode === 'cloud' && fs && !loading" class="cloud-nav" aria-label="Library tools">
+        <button class="btn-cancel" @click="page = SERIES_MANAGER_PAGE">Series</button>
+        <button class="btn-cancel" @click="page = IMPORT_PAGE">Import &amp; migrate</button>
+        <button class="btn-cancel" @click="openStorage()">Storage</button>
+        <button class="btn-cancel" @click="page = MAINTENANCE_PAGE">Maintenance</button>
+      </nav>
       <h1 class="page-title">{{ pageTitle }}</h1>
       <p class="page-sub" v-if="pageSub">{{ pageSub }}</p>
     </header>
@@ -36,6 +42,9 @@
     <ChapterManager v-if="page === CHAPTER_MANAGER_PAGE" ref="manager" :name="fileName" :series="selectedSeries"
                     @discard="discardSeries" @save="saveSeries" @chapter="goToChapter"
                     @loading="displayLoader" @loaded="finishLoader" @dirty="markSeriesDirty"/>
+    <CollectionImport v-if="page === IMPORT_PAGE" :existing="series" :fs="fs" @close="page = SERIES_MANAGER_PAGE" @apply="applySeriesFiles"/>
+    <StorageBrowser v-if="page === STORAGE_PAGE" :key="storagePrefix" :series="series" :start-prefix="storagePrefix" @close="page = SERIES_MANAGER_PAGE"/>
+    <MaintenancePage v-if="page === MAINTENANCE_PAGE" :series="series" :repo-name="repoName" @close="page = SERIES_MANAGER_PAGE"/>
     <ChapterEditor v-if="page === CHAPTER_EDITOR_PAGE" :chapterKey="chapterKey" :chapter="chapter"
                    @discard="discardChapter" @save="saveChapter" @loading="displayLoader"
                    @loaded="finishLoader"/>
@@ -54,6 +63,9 @@ import DiscordWebhook from "./DiscordWebhook";
 import CorsProxy from "@/CorsProxy";
 import CloudAccount from "@/components/CloudAccount";
 import CloudConnect from "@/pages/CloudConnect";
+import CollectionImport from "@/pages/CollectionImport";
+import StorageBrowser from "@/pages/StorageBrowser";
+import MaintenancePage from "@/pages/MaintenancePage";
 import { deploymentMode } from "@/cloud/auth";
 import { updateSettings } from "@/cloud/settings";
 
@@ -61,6 +73,9 @@ const HOME_PAGE = 'home';
 const SERIES_MANAGER_PAGE = 'seriesManager';
 const CHAPTER_MANAGER_PAGE = 'chapterManager';
 const CHAPTER_EDITOR_PAGE = 'chapterEditor';
+const IMPORT_PAGE = 'import';
+const STORAGE_PAGE = 'storage';
+const MAINTENANCE_PAGE = 'maintenance';
 const APP_NAME = 'facaccimo';
 
 export default {
@@ -69,6 +84,9 @@ export default {
     ChapterEditor,
     CloudAccount,
     CloudConnect,
+    CollectionImport,
+    StorageBrowser,
+    MaintenancePage,
     ChapterManager,
     HomePage,
     SeriesManager
@@ -499,6 +517,37 @@ export default {
       // diff against, so it must stay "dirty" until saved or discarded.
       if (this.originalSeries !== null) this.dirty = false;
     },
+    openStorage(prefix = 'manga/') {
+      this.storagePrefix = prefix;
+      this.page = STORAGE_PAGE;
+    },
+    // Commits imported or migrated series files together; nothing is reported as
+    // saved unless the push succeeded.
+    async applySeriesFiles(files, message) {
+      if (!files.length) return;
+      this.loadingStatus = 'Publishing ' + files.length + ' series';
+      this.loading = true;
+      try {
+        await GitHubUtils.writeSeriesFiles(files, message, this.username, this.pat, this.fs, this.email);
+        for (const f of files) {
+          const previous = this.series.find(s => s.name === f.name);
+          const embeds = [DiscordWebhook.buildSummaryEmbed(Series.fromJson(f.json), 'save')];
+          for (const entry of this.computeSeriesDiff(previous && previous.data, f.json)) {
+            embeds.push(DiscordWebhook.buildEntryEmbed(entry.title, entry.diff, 0x5e6ad2, f.json));
+          }
+          this.rememberSavedSeries(f.name, f.json);
+          DiscordWebhook.sendAll(this.discordWebhook, embeds).catch(err => console.error('Discord webhook failed:', err));
+        }
+        this.$message.success('Published ' + files.length + ' series');
+        this.page = SERIES_MANAGER_PAGE;
+      } catch (e) {
+        console.error(e);
+        this.$message.error((e && e.remoteChanged ? 'The repository changed on GitHub; reload and run the import again. ' : 'Publishing failed: ') + (e && e.message ? e.message : ''));
+      } finally {
+        this.loading = false;
+        this.loadingStatus = '';
+      }
+    },
     async saveSeries(name, series) {
       this.loadingStatus = 'Saving ' + name;
       this.loading = true;
@@ -803,6 +852,10 @@ export default {
   data: function () {
     return {
       mode: deploymentMode,
+      storagePrefix: 'manga/',
+      IMPORT_PAGE,
+      STORAGE_PAGE,
+      MAINTENANCE_PAGE,
       HOME_PAGE: HOME_PAGE,
       SERIES_MANAGER_PAGE: SERIES_MANAGER_PAGE,
       CHAPTER_MANAGER_PAGE: CHAPTER_MANAGER_PAGE,

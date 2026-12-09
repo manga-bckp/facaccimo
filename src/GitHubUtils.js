@@ -245,6 +245,30 @@ export default class GitHubUtils {
             fs, username, pat);
     }
 
+    static validSeriesName(name) {
+        return typeof name === 'string' && !!name && !/[\\/]/.test(name) && name !== '.' && name !== '..' && name.endsWith('.json');
+    }
+
+    // Raw JSON keeps properties the Series model does not know about.
+    static async readSeriesJson(name, fs) {
+        if (!GitHubUtils.validSeriesName(name)) throw new Error('Invalid series file name');
+        return JSON.parse(new TextDecoder().decode(await fs.promises.readFile('/' + name)));
+    }
+
+    // Writes several series files as one commit and one push.
+    static async writeSeriesFiles(files, message, username, pat, fs, email) {
+        if (!files.length) return;
+        for (const f of files) {
+            if (!GitHubUtils.validSeriesName(f.name)) throw new Error('Invalid series file name: ' + f.name);
+        }
+        for (const f of files) {
+            await fs.promises.writeFile('/' + f.name, JSON.stringify(f.json, null, 2));
+            await git.add({ fs: fs, dir: '/', filepath: f.name });
+        }
+        await GitHubUtils.commit(Promise.resolve(), fs, message, email);
+        await GitHubUtils.pushOnly(fs, username, pat);
+    }
+
     static async rename(oldName, newName, fs) {
         if (typeof oldName !== 'string' || typeof newName !== 'string' ||
             !oldName || !newName || /[\\/]/.test(oldName) || /[\\/]/.test(newName) ||
