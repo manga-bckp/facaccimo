@@ -7,10 +7,10 @@ export default class DiscordWebhook {
 
     // Discord webhooks accept browser fetch calls directly (they send
     // Access-Control-Allow-Origin: *), so no proxy is needed.
-    static async send(webhookUrl, payload, retries = 1) {
+    static async send(webhookUrl, payload, retries = 1, meta = {}) {
         if (webhookUrl === SERVER_WEBHOOK) {
             try {
-                const r = await cloudRequest('/api/discord/send', { method: 'POST', body: { messages: [payload] } });
+                const r = await cloudRequest('/api/discord/send', { method: 'POST', body: { messages: [payload], event: meta.event, dedupeKey: meta.dedupeKey } });
                 return r.failed === 0;
             } catch (e) {
                 console.error('Discord notification failed:', e && e.message ? e.message : e);
@@ -54,7 +54,7 @@ export default class DiscordWebhook {
 
     // Send an array of embeds, splitting into multiple messages when the
     // total would exceed Discord's 2000-character message limit.
-    static async sendAll(webhookUrl, embeds) {
+    static async sendAll(webhookUrl, embeds, meta = {}) {
         if (!webhookUrl || !embeds || embeds.length === 0) return;
         const messages = [];
         let current = [];
@@ -74,8 +74,8 @@ export default class DiscordWebhook {
             currentChars += embedChars;
         }
         if (current.length > 0) messages.push(current);
-        for (const batch of messages) {
-            await DiscordWebhook.send(webhookUrl, { embeds: batch });
+        for (let i = 0; i < messages.length; i++) {
+            await DiscordWebhook.send(webhookUrl, { embeds: messages[i] }, 1, { event: meta.event, dedupeKey: meta.dedupeKey ? `${meta.dedupeKey}:${i}` : undefined });
         }
     }
 

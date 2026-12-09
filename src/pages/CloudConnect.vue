@@ -54,6 +54,7 @@
                 <p v-if="repo">Selected: <b>{{ repo }}</b></p>
                 <p v-if="error" class="help is-danger">{{ error }}</p>
                 <button class="btn-primary" :disabled="busy || !repo" @click="open">Open repository</button>
+                <DiscordSettings/>
               </template>
             </template>
           </div>
@@ -65,6 +66,7 @@
 
 <script>
 import RepoList from '@/components/RepoList';
+import DiscordSettings from '@/components/DiscordSettings';
 import { authState, signIn } from '@/cloud/auth';
 import { cloudRequest } from '@/cloud/api';
 import { account, loadSettings, updateSettings, flushSettings } from '@/cloud/settings';
@@ -72,7 +74,7 @@ import { SERVER_WEBHOOK } from '@/DiscordWebhook';
 
 export default {
   name: 'CloudConnect',
-  components: { RepoList },
+  components: { RepoList, DiscordSettings },
   emits: ['finished'],
   data() {
     return {

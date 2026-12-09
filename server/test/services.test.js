@@ -208,6 +208,20 @@ test('Discord sends server-side with limits and retries', async (t) => {
   assert.strictEqual(calls.filter((c) => c[1] === 'POST').length, 2);
   assert.ok(!validMessage({ embeds: [{ description: 'x'.repeat(4097) }] }));
   assert.ok(!validMessage({ embeds: Array(11).fill({ title: 'a' }) }));
+
+  // Test message, duplicate prevention by key, unknown events refused, webhook never echoed.
+  const test = await (await req('/api/discord/test', { method: 'POST' })).json();
+  assert.strictEqual(test.ok, true);
+  const posts = () => calls.filter((c) => c[1] === 'POST').length;
+  const before = posts();
+  const msg = { event: 'newChapter', dedupeKey: 'publish:Series.json:abc123', messages: [{ embeds: [{ title: 'Chapter 2' }] }] };
+  assert.strictEqual((await (await req('/api/discord/send', { method: 'POST', body: msg })).json()).sent, 1);
+  const again = await (await req('/api/discord/send', { method: 'POST', body: msg })).json();
+  assert.strictEqual(again.duplicate, true);
+  assert.strictEqual(posts(), before + 1);
+  assert.strictEqual((await req('/api/discord/send', { method: 'POST', body: { ...msg, event: 'nope' } })).status, 400);
+  assert.strictEqual((await req('/api/discord/webhook', { method: 'DELETE' })).status, 200);
+  assert.strictEqual((await req('/api/discord/test', { method: 'POST' })).status, 412);
 });
 
 function fakeFirestore() {

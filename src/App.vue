@@ -75,7 +75,9 @@ import RecoveryPage from "@/pages/RecoveryPage";
 import { markRaw } from "vue";
 import { DraftSync, loadSeriesDraft } from "@/cloud/seriesDraft";
 import { deploymentMode } from "@/cloud/auth";
-import { updateSettings } from "@/cloud/settings";
+import { updateSettings, account } from "@/cloud/settings";
+import { classifyChange, discordPrefs, shouldNotify } from "@/cloud/discordEvents";
+import { hashJson } from "@/cloud/seriesDraft";
 
 const HOME_PAGE = 'home';
 const SERIES_MANAGER_PAGE = 'seriesManager';
@@ -383,9 +385,7 @@ export default {
         this.loadingStatus = '';
         this.$message.success('Series deleted!')
         if (deleted) {
-          DiscordWebhook.sendAll(this.discordWebhook, [
-            DiscordWebhook.buildSummaryEmbed(deleted.data, 'delete')
-          ]).catch(err => console.error('Discord webhook failed:', err));
+          this.notifyDiscord(fileName, deleted.data, null, [DiscordWebhook.buildSummaryEmbed(deleted.data, 'delete')]);
         }
       }).catch(async err => {
         console.error(err);
@@ -407,9 +407,7 @@ export default {
             const deleted = this.series.find(s => s.name === fileName);
             this.series = this.series.filter(s => s.name !== fileName);
             if (deleted) {
-              DiscordWebhook.sendAll(this.discordWebhook, [
-                DiscordWebhook.buildSummaryEmbed(deleted.data, 'delete')
-              ]).catch(err => console.error('Discord webhook failed:', err));
+              this.notifyDiscord(fileName, deleted.data, null, [DiscordWebhook.buildSummaryEmbed(deleted.data, 'delete')]);
             }
           }, 'Series deleted with a force push!');
           return;
@@ -605,7 +603,7 @@ export default {
             embeds.push(DiscordWebhook.buildEntryEmbed(entry.title, entry.diff, 0x5e6ad2, f.json));
           }
           this.rememberSavedSeries(f.name, f.json);
-          DiscordWebhook.sendAll(this.discordWebhook, embeds).catch(err => console.error('Discord webhook failed:', err));
+          this.notifyDiscord(f.name, previous && previous.data, f.json, embeds);
         }
         this.$message.success('Published ' + files.length + ' series');
         await done(true);
@@ -781,7 +779,17 @@ export default {
         this.$message.error('Force push failed: ' + (err && err.message ? err.message : 'unknown error'));
       });
     },
+    // Only called after a successful push. Respects per-event preferences and
+    // passes a content key so the same publish is never announced twice.
+    notifyDiscord(name, previous, current, embeds) {
+      if (!this.discordWebhook || !embeds.length) return;
+      const event = shouldNotify(classifyChange(previous || null, current || null), discordPrefs(account.settings));
+      if (!event) return;
+      const dedupeKey = `publish:${hashJson(name)}:${previous ? hashJson(previous) : "new"}:${current ? hashJson(current) : "deleted"}`;
+      DiscordWebhook.sendAll(this.discordWebhook, embeds, { event, dedupeKey }).catch(err => console.error('Discord webhook failed:', err && err.message));
+    },
     postSaveSeries(name, series) {
+      const previousSeries = this.originalSeries;
       const diffEntries = this.computeSeriesDiff(this.originalSeries, series);
       try {
         this.rememberSavedSeries(name, series);
@@ -800,7 +808,7 @@ export default {
       }
       // Always include a summary embed with counts.
       embeds.unshift(DiscordWebhook.buildSummaryEmbed(series, 'save'));
-      DiscordWebhook.sendAll(this.discordWebhook, embeds).catch(err => console.error('Discord webhook failed:', err));
+      this.notifyDiscord(name, previousSeries, series, embeds);
     },
     goToChapter(key, chapter) {
       this.chapterKey = key;
