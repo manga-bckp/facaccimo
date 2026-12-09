@@ -4,6 +4,45 @@ const crypto = require('crypto');
 
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/avif', 'image/gif']);
 
+const EXTENSION_TYPES = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  jfif: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  avif: 'image/avif',
+  gif: 'image/gif',
+};
+
+// Repository metadata, OS litter and anything hidden never belong in the image store.
+const EXCLUDED_SEGMENTS = new Set(['.git', '.github', 'thumbs.db', 'desktop.ini', '.ds_store', '__macosx']);
+
+function excludedPath(path) {
+  return path.split('/').some((seg) => {
+    const s = seg.toLowerCase();
+    return EXCLUDED_SEGMENTS.has(s) || s.startsWith('.') || s.startsWith('~$');
+  });
+}
+
+function typeForName(name) {
+  const m = /\.([a-z0-9]+)$/i.exec(name);
+  return m ? EXTENSION_TYPES[m[1].toLowerCase()] || null : null;
+}
+
+// Identifies an image from its first bytes; user-declared MIME types are not trusted.
+function sniffImageType(buf) {
+  if (!buf || buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf.slice(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (buf.slice(0, 6).toString('latin1') === 'GIF87a' || buf.slice(0, 6).toString('latin1') === 'GIF89a') return 'image/gif';
+  if (buf.slice(0, 4).toString('latin1') === 'RIFF' && buf.slice(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
+  if (buf.slice(4, 8).toString('latin1') === 'ftyp') {
+    const brand = buf.slice(8, 12).toString('latin1');
+    if (brand === 'avif' || brand === 'avis') return 'image/avif';
+  }
+  return null;
+}
+
 function digest(value) {
   return crypto.createHash('sha256').update(String(value)).digest();
 }
@@ -76,4 +115,4 @@ class FailureLimiter {
   }
 }
 
-module.exports = { IMAGE_TYPES, matchesAnyKey, bearer, safeObjectPath, FailureLimiter };
+module.exports = { IMAGE_TYPES, excludedPath, typeForName, sniffImageType, matchesAnyKey, bearer, safeObjectPath, FailureLimiter };

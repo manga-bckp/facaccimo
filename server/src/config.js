@@ -29,6 +29,12 @@ function loadConfig(env = process.env) {
     maxUploadBytes: int(env.MAX_UPLOAD_BYTES, 50 * 1024 * 1024),
     imageCacheSeconds: int(env.IMAGE_CACHE_SECONDS, 3600),
     authFailuresPerMinute: int(env.AUTH_FAILURES_PER_MINUTE, 30),
+    signedUrls: env.SIGNED_URLS === '1',
+    signedUrlSeconds: Math.min(int(env.SIGNED_URL_SECONDS, 900), 3600),
+    projectId: env.GOOGLE_CLOUD_PROJECT || env.FIREBASE_PROJECT_ID || '',
+    githubSecret: env.GITHUB_PAT_SECRET || 'FACACCIMO_GITHUB_PAT',
+    discordSecret: env.DISCORD_WEBHOOK_SECRET || 'FACACCIMO_DISCORD_WEBHOOK',
+    firestore: env.FIRESTORE_ENABLED === '1',
   };
 }
 

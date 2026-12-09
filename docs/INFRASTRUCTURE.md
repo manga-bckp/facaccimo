@@ -14,8 +14,8 @@ Run the commands below in Google Cloud Shell. **Inspect** commands only read sta
 
 ```bash
 PROJECT=facaccimo-and-imgs
-REGION=us-central1            # pick the region closest to you; keep bucket and service together
-BUCKET=facaccimo-and-imgs-manga   # replace with your existing bucket if you have one
+REGION=us-east1
+BUCKET=kanashii-images   # replace with your existing bucket if you have one
 SA=facaccimo-backend@$PROJECT.iam.gserviceaccount.com
 gcloud config set project $PROJECT
 ```
@@ -81,7 +81,7 @@ These grants are scoped to the one bucket and the one secret, not to the whole p
 ## 5. Firebase Authentication (console)
 
 1. In the Firebase console, go to **Authentication → Sign-in method**, enable **Google**, and leave the others disabled.
-2. Under **Authentication → Settings → Authorized domains**, keep `facaccimo-and-imgs.web.app` and `facaccimo-and-imgs.firebaseapp.com`. Add `localhost` for development only.
+2. Under **Authentication → Settings → Authorized domains**, keep `facaccimo-and-imgs-52763.web.app`, `facaccimo-and-imgs-52763.firebaseapp.com` and `facaccimo-and-imgs.firebaseapp.com`. Add `localhost` for development only.
 3. Under **Project settings → Your apps**, register a Web app if none exists. Copy `apiKey` and `appId` into `.env.production.local` (from `.env.example`). These are public identifiers, not secrets.
 
 Anyone with a Google account can sign in. Signing in grants nothing, because the backend authorizes only `ADMIN_EMAILS` (which must be verified) or `ADMIN_UIDS`.
@@ -98,7 +98,7 @@ gcloud run deploy facaccimo-backend --source=server --region=$REGION \
   --cpu=1 --memory=512Mi --concurrency=80 --timeout=120 \
   --cpu-throttling \
   --set-secrets=IMAGE_ACCESS_KEY=FACACCIMO_IMAGE_ACCESS_KEY:latest \
-  --set-env-vars="^@^IMAGE_BUCKET=$BUCKET@FIREBASE_PROJECT_ID=$PROJECT@ADMIN_EMAILS=you@example.com@APP_ORIGINS=https://facaccimo-and-imgs.web.app,https://facaccimo-and-imgs.firebaseapp.com@GATEWAY_ORIGINS=https://cubari.moe"
+  --set-env-vars="^@^IMAGE_BUCKET=$BUCKET@FIREBASE_PROJECT_ID=$PROJECT@ADMIN_EMAILS=you@example.com@APP_ORIGINS=https://facaccimo-and-imgs-52763.web.app,https://facaccimo-and-imgs-52763.firebaseapp.com@GATEWAY_ORIGINS=https://cubari.moe"
 ```
 
 - `--allow-unauthenticated` lets requests reach the container. The container then does its own authentication: Firebase ID tokens for `/api/*` and the image key for `/img/*`. Cubari and the extension can't present Google IAM credentials, so Cloud Run IAM can't do this job.

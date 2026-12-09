@@ -1,5 +1,10 @@
 # Changelog
 
+12.09.2026 — Store the GitHub PAT and Discord webhook in Secret Manager, relay git and send notifications server-side (server/src/github.js, server/src/discord.js, server/src/secrets.js)
+12.09.2026 — Add Firestore-backed account settings and drafts with optimistic versioning (server/src/settings.js)
+12.09.2026 — Verify uploads by content sniffing, exclude repository/system files, add signed URL batches for readers (server/src/app.js, server/src/security.js)
+12.09.2026 — Point infrastructure at kanashii-images, us-east1 and Hosting site facaccimo-and-imgs-52763; fail closed without production config (firebase.json, docs/INFRASTRUCTURE.md, server/, src/cloud/auth.js, .env.*)
+12.09.2026 — Add Cloud Run backend with private image gateway, Firebase sign-in and Hosting config (server/, src/cloud/, src/components/CloudAccount.vue, firebase.json)
 12.05.2026 — Added Import titles bulk renaming for existing chapters (src/pages/ChapterManager.vue, src/App.vue, tests/unit/pages/ChapterManager.spec.js)
 12.03.2026 — Stopped HTML-escaping Discord webhook diff values so apostrophes/entities render correctly (src/App.vue)
 12.03.2026 — Removed unconditional discard confirmation from ChapterManager (src/pages/ChapterManager.vue)

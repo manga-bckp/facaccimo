@@ -10,7 +10,7 @@ const { safeObjectPath, matchesAnyKey } = require('../src/security');
 
 const KEY = 'test-image-key-0123456789';
 const OLD_KEY = 'old-image-key-0123456789';
-const APP = 'https://facaccimo-and-imgs.web.app';
+const APP = 'https://facaccimo-and-imgs-52763.web.app';
 
 function fakeBucket(objects) {
   const calls = [];

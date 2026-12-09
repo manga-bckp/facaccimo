@@ -9,6 +9,16 @@ const firebaseConfig = {
 
 export const cloudConfigured = !!(firebaseConfig.apiKey && firebaseConfig.projectId && process.env.VUE_APP_BACKEND_URL);
 
+// 'cloud': Google sign-in required. 'local': explicitly opted-in local/desktop
+// mode with browser-held GitHub credentials. 'misconfigured': fail closed.
+export function resolveMode(configured = cloudConfigured, localFlag = process.env.VUE_APP_LOCAL_MODE) {
+  if (configured) return 'cloud';
+  if (localFlag === '1') return 'local';
+  return 'misconfigured';
+}
+
+export const deploymentMode = resolveMode();
+
 export const authState = reactive({
   ready: !cloudConfigured,
   user: null,

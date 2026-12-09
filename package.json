@@ -9,8 +9,9 @@
     "proxy": "node dev-cors-proxy.js",
     "test": "vue-cli-service test:unit",
     "test:watch": "vue-cli-service test:unit --watch",
-    "start": "vue-cli-service build --dest desktop-wrapper/dist && cd desktop-wrapper && npm run start",
-    "test:server": "npm --prefix server test"
+    "start": "vue-cli-service build --mode desktop --dest desktop-wrapper/dist && cd desktop-wrapper && npm run start",
+    "test:server": "npm --prefix server test",
+    "deploy:hosting": "npm run build && npx firebase-tools deploy --only hosting --project facaccimo-and-imgs"
   },
   "dependencies": {
     "@isomorphic-git/lightning-fs": "^4.6.0",
