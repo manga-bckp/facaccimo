@@ -1,5 +1,6 @@
 # Changelog
 
+12.09.2026 — Count unpublished drafts, unfinished operations, document records and moved paths before calling a file unused; keep cleanup disabled while any reference source is unreadable (src/collection/maintenance.js, src/pages/MaintenancePage.vue, tests/unit/collection/maintenance.spec.js)
 12.09.2026 — Show archives and PDFs in the storage browser with index status, page previews, reindexing, cache clearing, original download and document references (src/pages/StorageBrowser.vue)
 12.09.2026 — Pick whole documents, page ranges or single pages from archives and PDFs in the cloud picker (src/components/CloudImagePicker.vue)
 12.09.2026 — Import archives and PDFs natively (stored intact, indexed, published as page URLs) or extracted, per import or per archive, with indexing retry; detect RAR, CBR, 7Z, CB7 and PDF chapters (src/pages/CollectionImport.vue, src/collection/detect.js, src/collection/buildSeries.js, src/collection/migrate.js, src/cloud/api.js, tests/unit/collection/documents.spec.js)

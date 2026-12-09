@@ -1,4 +1,5 @@
-import { objectPathFromGatewayUrl } from './migrate.js';
+import { objectPathFromGatewayUrl, documentIdFromUrl } from './migrate.js';
+import { expandPaths } from '../cloud/operations.js';
 
 // Default list prices (USD) for us-east1 Standard storage and Cloud Run egress.
 // They are estimates: check the current Google Cloud pricing pages.
@@ -18,7 +19,8 @@ const GiB = 1024 ** 3;
 export function collectReferences(seriesList, gatewayBase) {
   const refs = new Map();
   const add = (url, label) => {
-    const p = objectPathFromGatewayUrl(gatewayBase, url);
+    const doc = documentIdFromUrl(gatewayBase, url);
+    const p = doc ? `doc:${doc.id}` : objectPathFromGatewayUrl(gatewayBase, url);
     if (!p) return;
     if (!refs.has(p)) refs.set(p, []);
     refs.get(p).push(label);
@@ -34,12 +36,76 @@ export function collectReferences(seriesList, gatewayBase) {
   return refs;
 }
 
+// Every URL inside a series JSON or a draft diff (cover and chapter groups).
+function urlsIn(json) {
+  const out = [];
+  if (!json || typeof json !== 'object') return out;
+  if (typeof json.cover === 'string') out.push(json.cover);
+  const fields = json.fields && typeof json.fields === 'object' ? json.fields : null;
+  if (fields && typeof fields.cover === 'string') out.push(fields.cover);
+  for (const ch of Object.values(json.chapters || {})) {
+    for (const pages of Object.values((ch && ch.groups) || {})) if (Array.isArray(pages)) out.push(...pages.filter((u) => typeof u === 'string'));
+  }
+  return out;
+}
+
+/**
+ * Turns every source that is not published JSON into protections, and adds
+ * the stored objects behind document page URLs and moved paths to `refs`.
+ *  drafts: [{ key, data }] series drafts (data.diff or data.series)
+ *  operations: [{ title, data }] operation checkpoints (data.pending, data.status, data.pendingTruncated)
+ *  documents: [{ id, path, status }] document records
+ *  aliasTargets: { earlierPath: currentPath } for referenced paths that were moved
+ * Returns { protect: Map(path -> reasons[]), incomplete: [reasons coverage is not complete] }.
+ */
+export function referenceCoverage(refs, { drafts = [], operations = [], documents = [], aliasTargets = {}, gatewayBase }) {
+  const protect = new Map();
+  const incomplete = [];
+  const mark = (path, reason) => {
+    if (!protect.has(path)) protect.set(path, []);
+    protect.get(path).push(reason);
+  };
+  const docPath = new Map(documents.filter((d) => d.status !== 'deleted').map((d) => [d.id, d.path]));
+  const resolve = (p) => (p.startsWith('doc:') ? docPath.get(p.slice(4)) || null : aliasTargets[p] || p);
+
+  // Published references through moved paths or document IDs reach the current object.
+  for (const [p, labels] of [...refs]) {
+    const target = resolve(p);
+    if (target && target !== p) {
+      refs.set(target, [...(refs.get(target) || []), ...labels]);
+      refs.delete(p);
+    }
+    if (p.startsWith('doc:') && !target) incomplete.push(`document ${p.slice(4)} is referenced but has no record`);
+  }
+  for (const d of drafts) {
+    const data = d.data || {};
+    for (const u of [...urlsIn(data.diff), ...urlsIn(data.series)]) {
+      const doc = documentIdFromUrl(gatewayBase, u);
+      const p = doc ? docPath.get(doc.id) : objectPathFromGatewayUrl(gatewayBase, u);
+      if (p) mark(resolve(p) || p, `unpublished draft ${d.key || ''}`.trim());
+    }
+  }
+  for (const o of operations) {
+    const data = o.data || {};
+    if (data.status === 'done') continue;
+    if (data.pendingTruncated) incomplete.push(`operation "${o.title}" has too many pending files to list`);
+    for (const p of expandPaths(data.pending || {})) mark(p, `pending operation: ${o.title}`);
+  }
+  // An indexed document is a shared asset: its pages may be used anywhere, so
+  // it is only unreferenced when no published JSON or draft uses its ID.
+  for (const d of documents) {
+    if (d.status === 'deleted') continue;
+    if (d.status !== 'ready') mark(d.path, `document ${d.status}`);
+  }
+  return { protect, incomplete };
+}
+
 /**
  * Analyses a full listing against references.
  * objects: [{ path, size, md5, updated }]
  * coverageComplete: the user confirmed these series are the only places referencing the bucket.
  */
-export function analyse(objects, refs, { coverageComplete = false, prefix = 'manga/' } = {}) {
+export function analyse(objects, refs, { coverageComplete = false, prefix = 'manga/', protect = new Map(), incomplete = [] } = {}) {
   const bySeries = new Map();
   const byChapter = new Map();
   const byMd5 = new Map();
@@ -64,10 +130,13 @@ export function analyse(objects, refs, { coverageComplete = false, prefix = 'man
       byMd5.get(o.md5).push(o);
     }
   }
-  const orphans = objects
-    .filter((o) => !refs.has(o.path))
-    .map((o) => ({ ...o, certain: coverageComplete }));
-  const missing = [...refs.entries()].filter(([p]) => !present.has(p)).map(([path, usedBy]) => ({ path, usedBy }));
+  // Deletion is only offered as safe when the user confirmed coverage and
+  // every other reference source (drafts, operations, documents) was readable.
+  const certain = coverageComplete && incomplete.length === 0;
+  const unreferenced = objects.filter((o) => !refs.has(o.path));
+  const orphans = unreferenced.filter((o) => !protect.has(o.path)).map((o) => ({ ...o, certain, kind: /\.(zip|cbz|rar|cbr|7z|cb7|pdf)$/i.test(o.path) ? 'document' : 'image' }));
+  const protectedOnly = unreferenced.filter((o) => protect.has(o.path)).map((o) => ({ ...o, reasons: protect.get(o.path) }));
+  const missing = [...refs.entries()].filter(([p]) => !p.startsWith('doc:') && !present.has(p)).map(([path, usedBy]) => ({ path, usedBy }));
   // Identical bytes stored at several paths; each copy may be referenced, so nothing is removed automatically.
   const duplicates = [...byMd5.values()]
     .filter((list) => list.length > 1)
@@ -82,6 +151,8 @@ export function analyse(objects, refs, { coverageComplete = false, prefix = 'man
     series: seriesFolders.sort((a, b) => b.bytes - a.bytes),
     chapters: [...byChapter.values()].sort((a, b) => b.bytes - a.bytes),
     orphans,
+    protectedOnly,
+    incomplete,
     orphanBytes: orphans.reduce((n, o) => n + o.size, 0),
     missing,
     duplicates,

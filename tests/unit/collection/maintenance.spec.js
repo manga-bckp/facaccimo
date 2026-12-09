@@ -43,3 +43,37 @@ describe('estimateCost', () => {
     expect(big.brl.egress).toBeGreaterThan(small.brl.egress);
   });
 });
+
+describe('reference coverage for safe cleanup', () => {
+  const { collectReferences, referenceCoverage, analyse } = require('@/collection/maintenance');
+  const GW = 'https://gw';
+  const ID = 'AbCdEfGhIjKlMnOp';
+  const obj = (path) => ({ path, size: 10, md5: path, updated: '' });
+  const objects = ['manga/A/1.jpg', 'manga/A/moved.jpg', 'manga/A/doc.cbz', 'manga/A/draft.jpg', 'manga/A/pending.jpg', 'manga/A/orphan.jpg', 'manga/A/new.pdf'].map(obj);
+  const published = [{ name: 'A.json', json: { chapters: { 1: { groups: { G: [`${GW}/img/manga/A/1.jpg`, `${GW}/img/manga/A/old.jpg`, `${GW}/doc/${ID}/2`] } } } } }];
+
+  it('protects drafts, pending operations, moved paths and documents; only true orphans remain', () => {
+    const refs = collectReferences(published, GW);
+    const { protect, incomplete } = referenceCoverage(refs, {
+      gatewayBase: GW,
+      aliasTargets: { 'manga/A/old.jpg': 'manga/A/moved.jpg' },
+      documents: [{ id: ID, path: 'manga/A/doc.cbz', status: 'ready' }, { id: 'ZZZZZZZZZZZZZZZZ', path: 'manga/A/new.pdf', status: 'indexing' }],
+      drafts: [{ key: 'A.json', data: { diff: { chapters: { 2: { groups: { G: [`${GW}/img/manga/A/draft.jpg`] } } } } } }],
+      operations: [{ title: 'Import', data: { status: 'running', pending: { 'manga/A/': ['pending.jpg'] } } }, { title: 'Old', data: { status: 'done', pending: { 'manga/A/': ['orphan.jpg'] } } }],
+    });
+    expect(incomplete).toEqual([]);
+    const r = analyse(objects, refs, { coverageComplete: true, protect, incomplete });
+    expect(r.orphans.map((o) => o.path)).toEqual(['manga/A/orphan.jpg']);
+    expect(r.orphans[0].certain).toBe(true);
+    expect(r.protectedOnly.map((o) => o.path).sort()).toEqual(['manga/A/draft.jpg', 'manga/A/new.pdf', 'manga/A/pending.jpg']);
+    expect(r.missing).toEqual([]);
+  });
+
+  it('never marks deletion as certain when a reference source is incomplete', () => {
+    const refs = collectReferences(published, GW);
+    const { protect, incomplete } = referenceCoverage(refs, { gatewayBase: GW, documents: [], operations: [{ title: 'Big', data: { status: 'running', pending: {}, pendingTruncated: true } }] });
+    expect(incomplete.length).toBe(2);
+    const r = analyse(objects, refs, { coverageComplete: true, protect, incomplete });
+    expect(r.orphans.every((o) => o.certain === false)).toBe(true);
+  });
+});

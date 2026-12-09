@@ -51,15 +51,22 @@
         <h4>Unreferenced images ({{ result.orphans.length }}, {{ gib(result.orphanBytes) }})</h4>
         <label><input type="checkbox" v-model="coverage">
           {{ repoName }} is the only repository and branch that publishes these images, and no unpublished drafts use them.</label>
-        <p v-if="!coverage" class="help is-warning">Until you confirm that, these are only candidates: other repositories, branches or
-          drafts may use them, so deletion is disabled.</p>
+        <p v-if="!coverage" class="help is-warning">Until you confirm that, these are only candidates: other repositories or branches
+          may use them, so deletion is disabled.</p>
+        <p class="help">Also checked: {{ sources.drafts }} unpublished drafts, {{ sources.operations }} unfinished operations,
+          {{ sources.documents }} documents, {{ sources.aliases }} moved paths.</p>
+        <p v-if="result.incomplete.length" class="help is-danger">Reference coverage is incomplete, so deletion stays disabled:
+          {{ result.incomplete.join('; ') }}</p>
+        <details v-if="result.protectedOnly.length"><summary>Not referenced by published JSON but still in use ({{ result.protectedOnly.length }})</summary>
+          <ul class="list"><li v-for="o in result.protectedOnly.slice(0, 300)" :key="o.path"><code>{{ o.path }}</code> — {{ o.reasons.join(', ') }}</li></ul>
+        </details>
         <p class="help">Series folders with no published references: {{ result.deletedSeriesFolders.map((s) => s.series).join(', ') || 'none' }}</p>
         <ul class="list">
           <li v-for="o in result.orphans.slice(0, 300)" :key="o.path">
-            <label><input type="checkbox" :disabled="!coverage" :checked="picked.has(o.path)" @change="pick(o.path)"> {{ o.path }} ({{ kib(o.size) }})</label>
+            <label><input type="checkbox" :disabled="!o.certain" :checked="picked.has(o.path)" @change="pick(o.path)"> {{ o.path }} ({{ kib(o.size) }}){{ o.kind === 'document' ? ' · document' : '' }}</label>
           </li>
         </ul>
-        <p v-if="coverage">
+        <p v-if="coverage && !result.incomplete.length">
           <button class="btn-cancel" @click="pickAll">Select all {{ result.orphans.length }}</button>
           <button class="btn-danger" :disabled="!picked.size" @click="cleanup">Delete {{ picked.size }} selected (dry run first)</button>
         </p>
@@ -73,8 +80,9 @@
 <script>
 import { markRaw } from 'vue';
 import { cloudApi, backendUrl } from '@/cloud/api';
-import { analyse, collectReferences, estimateCost } from '@/collection/maintenance';
-import { account, updateSettings } from '@/cloud/settings';
+import { analyse, collectReferences, estimateCost, referenceCoverage } from '@/collection/maintenance';
+import { listOperations } from '@/cloud/operations';
+import { account, updateSettings, drafts as draftStore } from '@/cloud/settings';
 
 export default {
   name: 'MaintenancePage',
@@ -84,6 +92,7 @@ export default {
     const prefs = (account.settings && account.settings.costs) || {};
     return {
       scanning: false, listed: 0, error: '', result: null, objects: null, coverage: false, picked: new Set(), cleanupNote: '',
+      sources: { drafts: 0, operations: 0, documents: 0, aliases: 0 }, context: null,
       usdToBrl: prefs.usdToBrl || 5.4, reads: prefs.monthlyPageReads || 2000,
       lastScan: (account.settings && account.settings.lastScan) || null,
     };
@@ -117,6 +126,7 @@ export default {
           pageToken = page.nextPageToken;
         } while (pageToken);
         this.objects = markRaw(objects);
+        await this.loadSources();
         this.analyse();
         this.lastScan = { at: new Date().toLocaleString(), files: objects.length, bytes: this.result.totals.bytes };
         updateSettings({ lastScan: this.lastScan });
@@ -126,10 +136,38 @@ export default {
         this.scanning = false;
       }
     },
-    analyse() {
-      if (!this.objects) return;
+    // Drafts, unfinished operations, document records and moved paths. A source
+    // that cannot be read makes coverage incomplete instead of being skipped.
+    async loadSources() {
+      const ctx = { drafts: [], operations: [], documents: [], aliasTargets: {}, failures: [] };
+      try {
+        const all = await draftStore.list();
+        for (const d of all.filter((x) => x.kind === 'series')) ctx.drafts.push({ key: d.key, data: (await draftStore.get(d.id)).data });
+        for (const o of await listOperations()) ctx.operations.push({ title: o.title, data: (await draftStore.get(o.id)).data });
+      } catch (e) {
+        ctx.failures.push('drafts and operations could not be read: ' + e.message);
+      }
+      try {
+        ctx.documents = (await cloudApi.documents({ prefix: 'manga/' })).documents;
+      } catch (e) {
+        if (e.status !== 503) ctx.failures.push('documents could not be read: ' + e.message);
+      }
       const refs = collectReferences(this.series.map((s) => ({ name: s.name, json: s.data || {} })), backendUrl);
-      this.result = markRaw(analyse(this.objects, refs, { coverageComplete: this.coverage }));
+      const present = new Set(this.objects.map((o) => o.path));
+      const absent = [...refs.keys()].filter((p) => !p.startsWith('doc:') && !present.has(p));
+      try {
+        for (let i = 0; i < absent.length; i += 1000) Object.assign(ctx.aliasTargets, (await cloudApi.resolveAliases(absent.slice(i, i + 1000))).targets);
+      } catch (e) {
+        ctx.failures.push('moved paths could not be resolved: ' + e.message);
+      }
+      this.context = markRaw(ctx);
+      this.sources = { drafts: ctx.drafts.length, operations: ctx.operations.length, documents: ctx.documents.length, aliases: Object.keys(ctx.aliasTargets).length };
+    },
+    analyse() {
+      if (!this.objects || !this.context) return;
+      const refs = collectReferences(this.series.map((s) => ({ name: s.name, json: s.data || {} })), backendUrl);
+      const { protect, incomplete } = referenceCoverage(refs, { ...this.context, gatewayBase: backendUrl });
+      this.result = markRaw(analyse(this.objects, refs, { coverageComplete: this.coverage, protect, incomplete: [...this.context.failures, ...incomplete] }));
     },
     pick(path) {
       const next = new Set(this.picked);
@@ -137,10 +175,10 @@ export default {
       this.picked = next;
     },
     pickAll() {
-      this.picked = new Set(this.result.orphans.map((o) => o.path));
+      this.picked = new Set(this.result.orphans.filter((o) => o.certain).map((o) => o.path));
     },
     async cleanup() {
-      const files = this.result.orphans.filter((o) => this.picked.has(o.path));
+      const files = this.result.orphans.filter((o) => o.certain && this.picked.has(o.path));
       const bytes = files.reduce((n, o) => n + o.size, 0);
       const ok = await this.$confirm({
         title: `Delete ${files.length} unreferenced images?`,
