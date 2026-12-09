@@ -1,0 +1,8 @@
+[
+  {
+    "origin": ["https://facaccimo-and-imgs-52763.web.app", "https://facaccimo-and-imgs-52763.firebaseapp.com"],
+    "method": ["PUT", "POST", "GET", "HEAD"],
+    "responseHeader": ["Content-Type", "Content-Range", "Range", "X-Goog-Upload-Status", "X-Goog-Upload-Offset"],
+    "maxAgeSeconds": 3600
+  }
+]

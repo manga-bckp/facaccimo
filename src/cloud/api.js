@@ -1,0 +1,51 @@
+import { idToken } from './auth';
+
+export const backendUrl = (process.env.VUE_APP_BACKEND_URL || '').replace(/\/+$/, '');
+
+export class CloudApiError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+// Calls the management API with the signed-in user's Firebase ID token.
+// A 401 is retried once with a refreshed token, since tokens expire hourly.
+export async function cloudRequest(path, { method = 'GET', body, query, signal } = {}) {
+  const url = new URL(backendUrl + path);
+  for (const [k, v] of Object.entries(query || {})) {
+    if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, v);
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const token = await idToken(attempt > 0);
+    const res = await fetch(url, {
+      method,
+      signal,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (res.status === 401 && attempt === 0) continue;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new CloudApiError(res.status, data.error || `Request failed (${res.status})`);
+    return data;
+  }
+}
+
+export function gatewayUrl(objectPath) {
+  return `${backendUrl}/img/${objectPath.split('/').map(encodeURIComponent).join('/')}`;
+}
+
+export const cloudApi = {
+  me: () => cloudRequest('/api/me'),
+  list: (prefix, opts = {}) => cloudRequest('/api/objects', { query: { prefix, ...opts } }),
+  meta: (path) => cloudRequest('/api/objects/meta', { query: { path } }),
+  startUpload: (file) => cloudRequest('/api/uploads', { method: 'POST', body: file }),
+  verifyUpload: (path, md5) => cloudRequest('/api/uploads/verify', { method: 'POST', body: { path, md5 } }),
+  sign: (paths) => cloudRequest('/api/objects/sign', { method: 'POST', body: { paths } }),
+  copy: (from, to, overwrite = false) => cloudRequest('/api/objects/copy', { method: 'POST', body: { from, to, overwrite } }),
+  move: (from, to, overwrite = false) => cloudRequest('/api/objects/move', { method: 'POST', body: { from, to, overwrite } }),
+  remove: (path, generation) => cloudRequest('/api/objects', { method: 'DELETE', query: { path, generation } }),
+};

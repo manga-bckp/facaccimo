@@ -1,0 +1,487 @@
+<template>
+  <div class="section import-page">
+    <div class="tabs-row" role="tablist">
+      <button role="tab" :aria-selected="tab === 'import'" :class="tab === 'import' ? 'btn-primary' : 'btn-cancel'" @click="tab = 'import'">Import folders</button>
+      <button role="tab" :aria-selected="tab === 'migrate'" :class="tab === 'migrate' ? 'btn-primary' : 'btn-cancel'" @click="openMigrate">Migrate existing series</button>
+      <button class="btn-cancel" @click="$emit('close')">Back to series</button>
+    </div>
+
+    <!-- ===================== Import ===================== -->
+    <div v-if="tab === 'import'" class="card"><div class="card-content"><div class="content">
+      <template v-if="phase === 'select'">
+        <p>Select your whole <b>manga</b> folder, one series folder, or ZIP/CBZ archives. Nothing is renamed: storage keeps the
+          original folder and file names under <code>manga/</code>, and chapter numbers only appear in the published JSON.</p>
+        <div class="drop" :class="{ over: dragging }" @dragover.prevent="dragging = true" @dragleave="dragging = false" @drop.prevent="onDrop">
+          Drop folders or archives here
+        </div>
+        <p>
+          <label class="btn-primary file-btn">Choose folder<input type="file" webkitdirectory multiple hidden @change="onPick"></label>
+          <label class="btn-cancel file-btn">Choose files or archives<input type="file" multiple accept="image/*,.zip,.cbz" hidden @change="onPickFiles"></label>
+        </p>
+        <p class="help">To resume an interrupted import, choose the same folder again: files already in storage are detected by checksum and skipped.</p>
+      </template>
+
+      <p v-if="phase === 'scanning'" role="status">Scanning {{ scanned }} files…</p>
+
+      <template v-if="phase === 'preview' && plan">
+        <p><b>{{ plan.totals.series }}</b> series, <b>{{ plan.totals.chapters }}</b> chapters, <b>{{ plan.totals.images }}</b> images
+          ({{ gib(plan.totals.bytes) }}). <span v-if="plan.excluded.length">{{ plan.excluded.length }} files excluded
+          <a href="#" @click.prevent="showExcluded = !showExcluded">(show)</a>.</span></p>
+        <ul v-if="showExcluded" class="excluded">
+          <li v-for="e in plan.excluded.slice(0, 500)" :key="e.path"><code>{{ e.path }}</code> — {{ e.reason }}</li>
+          <li v-if="plan.excluded.length > 500">…and {{ plan.excluded.length - 500 }} more</li>
+        </ul>
+        <div class="field inline">
+          <label class="label" for="ci-policy">When a chapter already exists</label>
+          <select id="ci-policy" v-model="policy" class="input">
+            <option value="skip">Skip it</option>
+            <option value="replace">Replace its pages</option>
+            <option value="append">Append new pages</option>
+            <option value="group">Add as a separate group</option>
+          </select>
+          <label class="label" for="ci-conc">Parallel uploads</label>
+          <input id="ci-conc" v-model.number="concurrency" class="input narrow" type="number" min="1" max="12">
+        </div>
+
+        <div v-for="s in plan.series" :key="s.name" class="series-row" :class="{ review: s.needsReview }">
+          <div class="series-head">
+            <label><input type="checkbox" v-model="s.include"> <b>{{ s.name }}</b></label>
+            <span>{{ s.chapters.length }} ch · {{ s.archives.length ? s.archives.length + ' archives · ' : '' }}{{ s.cover ? 'cover' : 'no cover' }}</span>
+            <select v-model="s.target" class="input" :aria-label="'Target for ' + s.name">
+              <option value="">New series</option>
+              <option v-for="e in existingList" :key="e.name" :value="e.name">Update {{ e.name }}</option>
+            </select>
+            <span v-if="s.matchNote" class="help">{{ s.matchNote }}</span>
+            <a href="#" @click.prevent="s.open = !s.open">{{ s.open ? 'Hide' : 'Review' }} chapters</a>
+          </div>
+          <p v-for="n in s.notes" :key="n" class="help is-warning">{{ n }}</p>
+          <table v-if="s.open" class="table chapters">
+            <thead><tr><th>Use</th><th>Ch.</th><th>Vol.</th><th>Title</th><th>Group</th><th>Folder</th><th>Pages</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr v-for="(c, i) in s.chapters" :key="i" :class="{ review: c.needsReview }">
+                <td><input type="checkbox" v-model="c.include"></td>
+                <td><input class="input narrow" v-model.number="c.number" :placeholder="c.suggestedNumber" type="number" step="any"></td>
+                <td><input class="input narrow" v-model="c.volume"></td>
+                <td><input class="input" v-model="c.title"></td>
+                <td><input class="input" v-model="c.group"></td>
+                <td><code>{{ c.folder || '(series folder)' }}</code></td>
+                <td>{{ c.pages.length }}</td>
+                <td class="help">{{ c.notes.join('; ') }}</td>
+              </tr>
+              <tr v-for="a in s.archives" :key="a.path">
+                <td><input type="checkbox" v-model="a.include"></td>
+                <td><input class="input narrow" v-model.number="a.number" type="number" step="any"></td>
+                <td>{{ a.volume }}</td><td>{{ a.title }}</td><td></td>
+                <td><code>{{ a.path }}</code></td><td>archive</td>
+                <td class="help">Extracted to <code>{{ archiveFolder(a) }}/</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p><button class="btn-primary" :disabled="!plan.series.some((s) => s.include)" @click="startUpload">Upload selected</button>
+          <button class="btn-cancel" @click="reset">Start over</button></p>
+      </template>
+
+      <template v-if="phase === 'uploading' || phase === 'done'">
+        <p role="status">
+          {{ stats.done }} uploaded · {{ stats.skipped }} already stored · {{ stats.failed }} failed · {{ stats.conflict }} conflicts
+          · {{ gib(stats.bytesDone) }} / {{ gib(stats.bytesTotal) }}
+          <template v-if="stats.speed"> · {{ mib(stats.speed) }}/s · {{ eta(stats.eta) }} left</template>
+        </p>
+        <progress :value="stats.bytesDone" :max="stats.bytesTotal || 1" class="bar"></progress>
+        <p v-if="extracting" class="help">Extracting {{ extracting }}…</p>
+        <p v-if="phase === 'uploading'">
+          <button v-if="!queue.paused" class="btn-cancel" @click="queue.pause()">Pause</button>
+          <button v-else class="btn-primary" @click="queue.resume()">Resume</button>
+          <button class="btn-danger" @click="cancel">Cancel</button>
+        </p>
+        <table class="table progress-table">
+          <tbody>
+            <tr v-for="r in chapterProgress" :key="r.key"><td>{{ r.key }}</td><td>{{ r.done }}/{{ r.total }}</td><td class="help">{{ r.problem }}</td></tr>
+          </tbody>
+        </table>
+        <template v-if="phase === 'done'">
+          <p v-if="stats.failed"><button class="btn-primary" @click="retry">Retry {{ stats.failed }} failed</button></p>
+          <div v-if="conflicts.length">
+            <p><b>{{ conflicts.length }}</b> files differ from what is already stored at the same path.</p>
+            <button class="btn-danger" @click="resolveAll('replace')">Replace all</button>
+            <button class="btn-cancel" @click="resolveAll('skip')">Keep stored files</button>
+          </div>
+          <h4>Publish</h4>
+          <ul class="report">
+            <li v-for="r in results" :key="r.name"><b>{{ r.name }}</b> {{ r.isNew ? '(new)' : '(update)' }}:
+              {{ r.report.added.length }} added, {{ r.report.replaced.length }} replaced, {{ r.report.appended.length }} appended,
+              {{ r.report.grouped.length }} as new group, {{ r.report.skipped.length }} skipped
+              <span v-if="r.report.incomplete.length" class="help is-danger">· not published (uploads incomplete): {{ r.report.incomplete.join(', ') }}</span>
+            </li>
+          </ul>
+          <button class="btn-success" :disabled="!results.some((r) => r.changed)" @click="publish">Commit and push to GitHub</button>
+        </template>
+      </template>
+    </div></div></div>
+
+    <!-- ===================== Migrate ===================== -->
+    <div v-if="tab === 'migrate'" class="card"><div class="card-content"><div class="content">
+      <p>Rewrites repository-hosted image URLs (raw.githubusercontent.com and github.com/…?raw=true) to private gateway URLs
+        when the same file exists in storage. Page order, titles, dates, groups, Cubari links and any other URLs stay untouched.
+        Upload the images first with “Import folders”.</p>
+      <div class="field inline">
+        <label class="label" for="mg-src">Image repositories (owner/repo, comma separated)</label>
+        <input id="mg-src" class="input" v-model="sourceText">
+        <button class="btn-primary" :disabled="migrating" @click="planAll">Dry run</button>
+      </div>
+      <p v-if="migrating" role="status">Checking storage…</p>
+      <table v-if="migrations.length" class="table">
+        <thead><tr><th>Use</th><th>Series</th><th>Pages</th><th>Replace</th><th>Missing in storage</th><th>Other URLs</th><th>Already migrated</th></tr></thead>
+        <tbody>
+          <tr v-for="m in migrations" :key="m.name">
+            <td><input type="checkbox" v-model="m.include" :disabled="!m.stats.replaced"></td>
+            <td>{{ m.name }} <a href="#" @click.prevent="m.open = !m.open">details</a>
+              <ul v-if="m.open" class="report">
+                <li v-for="c in m.changes.slice(0, 50)" :key="c.chapter + c.group + c.index + (c.field || '')">
+                  ch {{ c.chapter || 'cover' }} p{{ (c.index ?? 0) + 1 }}: <code>{{ c.before }}</code> → <code>{{ c.after }}</code></li>
+                <li v-for="x in m.missing.slice(0, 50)" :key="'m' + x.chapter + x.group + x.index" class="is-danger">
+                  missing: <code>{{ x.objectPath }}</code></li>
+              </ul>
+            </td>
+            <td>{{ m.stats.pages }}</td><td>{{ m.stats.replaced }}</td><td>{{ m.stats.missing }}</td><td>{{ m.stats.external }}</td><td>{{ m.stats.alreadyMigrated }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <button v-if="migrations.length" class="btn-success" :disabled="!migrations.some((m) => m.include)" @click="applyMigration">Commit and push selected</button>
+    </div></div></div>
+  </div>
+</template>
+
+<script>
+import { markRaw } from 'vue';
+import { detectCollection, normalizePaths, parseChapterName } from '@/collection/detect';
+import { readArchive } from '@/collection/archives';
+import { buildSeriesJson, parseDetails, seriesFileName, matchExistingSeries } from '@/collection/buildSeries';
+import { planMigration, referencedRepoPaths, parseGitHubImageUrl } from '@/collection/migrate';
+import { UploadQueue, remoteIndex, STATUS } from '@/cloud/uploader';
+import { cloudApi, backendUrl } from '@/cloud/api';
+import { account, updateSettings } from '@/cloud/settings';
+import GitHubUtils from '@/GitHubUtils';
+
+const PREFIX = 'manga/';
+
+export default {
+  name: 'CollectionImport',
+  props: { existing: { type: Array, default: () => [] }, fs: { type: Object, default: null } },
+  emits: ['close', 'apply'],
+  data() {
+    const uploads = (account.settings && account.settings.uploads) || {};
+    return {
+      tab: 'import',
+      phase: 'select',
+      dragging: false,
+      scanned: 0,
+      plan: null,
+      showExcluded: false,
+      policy: uploads.chapterPolicy || 'skip',
+      concurrency: uploads.concurrency || 4,
+      stats: {},
+      queue: null,
+      extracting: '',
+      results: [],
+      raw: {},
+      tick: 0,
+      sourceText: '',
+      migrations: [],
+      migrating: false,
+    };
+  },
+  computed: {
+    existingList() {
+      return this.existing.map((s) => ({ name: s.name, title: s.data && s.data.title }));
+    },
+    conflicts() {
+      return this.tick >= 0 && this.queue ? this.queue.tasks.filter((t) => t.status === STATUS.CONFLICT) : [];
+    },
+    chapterProgress() {
+      if (this.tick < 0 || !this.queue) return [];
+      const rows = new Map();
+      for (const t of this.queue.tasks) {
+        const key = t.label;
+        if (!rows.has(key)) rows.set(key, { key, total: 0, done: 0, problem: '' });
+        const r = rows.get(key);
+        r.total++;
+        if (t.status === STATUS.DONE || t.status === STATUS.SKIPPED) r.done++;
+        if (t.status === STATUS.FAILED) r.problem = t.error;
+        if (t.status === STATUS.CONFLICT) r.problem = t.note;
+      }
+      return [...rows.values()].filter((r) => r.done < r.total || r.problem).slice(0, 200);
+    },
+  },
+  watch: {
+    policy(v) { updateSettings({ uploads: { chapterPolicy: v } }); },
+    concurrency(v) { updateSettings({ uploads: { concurrency: v } }); },
+  },
+  beforeUnmount() {
+    if (this.queue && this.phase === 'uploading') this.queue.cancel();
+    window.removeEventListener('beforeunload', this.guard);
+  },
+  methods: {
+    gib: (b) => (b / 1024 ** 3).toFixed(2) + ' GiB',
+    mib: (b) => (b / 1024 ** 2).toFixed(1) + ' MiB',
+    eta(s) {
+      if (s == null) return '…';
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      return h ? `${h}h ${m}m` : `${m}m ${s % 60}s`;
+    },
+    archiveFolder(a) {
+      return a.path.replace(/\.(zip|cbz)$/i, '');
+    },
+    guard(e) {
+      e.preventDefault();
+      e.returnValue = '';
+    },
+    reset() {
+      Object.assign(this, { phase: 'select', plan: null, queue: null, results: [], files: null });
+    },
+    onPick(e) {
+      this.scanFiles([...e.target.files].map((f) => ({ path: f.webkitRelativePath || f.name, file: f })));
+    },
+    onPickFiles(e) {
+      // Loose files need a series folder; archives named after chapters keep their own.
+      const series = window.prompt('Series folder name for these files:', '');
+      if (!series) return;
+      this.scanFiles([...e.target.files].map((f) => ({ path: `${series}/${f.name}`, file: f })), '');
+    },
+    async onDrop(e) {
+      this.dragging = false;
+      const roots = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+      const out = [];
+      const walk = async (entry, prefix) => {
+        if (entry.isFile) {
+          const file = await new Promise((res, rej) => entry.file(res, rej));
+          out.push({ path: prefix + entry.name, file });
+          this.scanned = out.length;
+          return;
+        }
+        const reader = entry.createReader();
+        for (;;) {
+          const batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+          if (!batch.length) break;
+          for (const child of batch) await walk(child, `${prefix}${entry.name}/`);
+        }
+      };
+      this.phase = 'scanning';
+      for (const r of roots) await walk(r, '');
+      this.scanFiles(out);
+    },
+    async scanFiles(items, rootName) {
+      this.phase = 'scanning';
+      this.scanned = items.length;
+      await new Promise((r) => setTimeout(r));
+      const entries = normalizePaths(items.map((i) => ({ path: i.path, size: i.file.size, file: i.file })), rootName === undefined ? {} : { rootName });
+      // File objects are only references to the disk; keep them out of Vue's reactivity.
+      this.files = markRaw(new Map(entries.map((e) => [e.path, e.file])));
+      const result = detectCollection(entries.map(({ path, size }) => ({ path, size })));
+      const refs = await this.repoReferences();
+      for (const s of result.series) {
+        s.include = true;
+        s.open = s.needsReview;
+        s.chapters.forEach((c) => { c.include = c.kind !== 'loose'; });
+        s.archives.forEach((a) => { a.include = a.number !== null; });
+        const m = matchExistingSeries(s, this.existingList, refs);
+        s.target = m.match ? m.match.name : '';
+        s.matchNote = m.match ? `Matched by ${m.how}` : m.ambiguous ? `Could be: ${m.ambiguous.join(', ')} — choose` : '';
+      }
+      this.plan = result;
+      this.phase = 'preview';
+    },
+    async repoReferences() {
+      const refs = new Map();
+      if (!this.fs) return refs;
+      for (const s of this.existing) {
+        try {
+          const json = (this.raw[s.name] = await GitHubUtils.readSeriesJson(s.name, this.fs));
+          const paths = new Set();
+          for (const src of this.sourcesFrom(json)) referencedRepoPaths(json, [src]).forEach((p) => paths.add(p));
+          refs.set(s.name, paths);
+        } catch (e) {
+          refs.set(s.name, new Set());
+        }
+      }
+      return refs;
+    },
+    sourcesFrom(json) {
+      const found = new Map();
+      const add = (u) => {
+        const gh = parseGitHubImageUrl(u);
+        if (gh) found.set(`${gh.owner}/${gh.repo}`.toLowerCase(), { owner: gh.owner, repo: gh.repo });
+      };
+      if (json.cover) add(json.cover);
+      for (const ch of Object.values(json.chapters || {})) for (const g of Object.values((ch && ch.groups) || {})) if (Array.isArray(g)) g.forEach(add);
+      return [...found.values()];
+    },
+
+    async startUpload() {
+      this.phase = 'uploading';
+      window.addEventListener('beforeunload', this.guard);
+      this.index = markRaw(remoteIndex((prefix, opts) => cloudApi.list(prefix, opts)));
+      const queue = new UploadQueue({
+        api: cloudApi,
+        remote: (p) => this.index.lookup(p),
+        concurrency: Math.min(12, Math.max(1, this.concurrency)),
+        conflictPolicy: 'ask',
+        onChange: (stats) => {
+          this.stats = stats;
+          this.tick++;
+        },
+      });
+      this.queue = markRaw(queue);
+      const tasks = [];
+      for (const s of this.plan.series.filter((x) => x.include)) {
+        if (s.cover) tasks.push({ path: PREFIX + s.cover, file: this.files.get(s.cover), size: this.files.get(s.cover).size, label: `${s.name} cover` });
+        for (const c of s.chapters.filter((x) => x.include)) {
+          for (const p of c.pages) tasks.push({ path: PREFIX + p, file: this.files.get(p), size: this.files.get(p).size, label: `${s.name} ch ${c.number ?? c.suggestedNumber}` });
+        }
+      }
+      queue.add(tasks);
+      const running = queue.run();
+      await this.extractArchives(queue);
+      await running;
+      await queue.run();
+      this.finish();
+    },
+    // Archives are read one at a time and their pages queued as they come out.
+    async extractArchives(queue) {
+      for (const s of this.plan.series.filter((x) => x.include)) {
+        for (const a of s.archives.filter((x) => x.include)) {
+          this.extracting = a.path;
+          try {
+            const { images } = await readArchive(this.files.get(a.path));
+            const folder = this.archiveFolder(a);
+            const info = parseChapterName(a.path.split('/').pop());
+            s.chapters.push({
+              folder: folder.slice(s.name.length + 1), number: a.number ?? info.number, volume: a.volume || '', title: a.title || '',
+              group: '', kind: 'chapter', include: true, notes: [], pages: images.map((i) => `${folder}/${i.name}`),
+            });
+            queue.add(images.map((i) => ({ path: `${PREFIX}${folder}/${i.name}`, file: i.blob, size: i.blob.size, label: `${s.name} ${a.path.split('/').pop()}` })));
+          } catch (e) {
+            this.$message.error(`${a.path}: ${e.message}`);
+          }
+        }
+      }
+      this.extracting = '';
+    },
+    cancel() {
+      this.queue.cancel();
+    },
+    async retry() {
+      this.phase = 'uploading';
+      await this.queue.retryFailed();
+      this.finish();
+    },
+    async resolveAll(choice) {
+      this.conflicts.forEach((t) => this.queue.resolve(t, choice));
+      this.phase = 'uploading';
+      await this.queue.run();
+      this.finish();
+    },
+    finish() {
+      window.removeEventListener('beforeunload', this.guard);
+      this.phase = 'done';
+      const ok = new Set(this.queue.tasks.filter((t) => t.status === STATUS.DONE || (t.status === STATUS.SKIPPED && t.note === 'Already uploaded')).map((t) => t.path));
+      const taken = new Set(this.existing.map((e) => e.name));
+      this.results = [];
+      for (const s of this.plan.series.filter((x) => x.include)) {
+        const isNew = !s.target;
+        const name = isNew ? seriesFileName(s.title, taken) : s.target;
+        taken.add(name);
+        const detailsText = s.metadataText;
+        const { json, report } = buildSeriesJson(s, {
+          existing: isNew ? null : this.raw[name] || null,
+          policy: this.policy,
+          uploaded: (p) => ok.has(p),
+          gatewayBase: backendUrl,
+          storagePrefix: PREFIX,
+          details: detailsText ? parseDetails(detailsText) : null,
+        });
+        const changed = report.added.length + report.replaced.length + report.appended.length + report.grouped.length > 0;
+        this.results.push({ name, isNew, json, report, changed });
+      }
+      this.loadDetails();
+    },
+    async loadDetails() {
+      let again = false;
+      for (const s of this.plan.series) {
+        if (s.metadataFile && s.metadataText === undefined) {
+          s.metadataText = await this.files.get(s.metadataFile).text().catch(() => null);
+          again = true;
+        }
+      }
+      if (again) this.finish();
+    },
+    publish() {
+      const files = this.results.filter((r) => r.changed).map((r) => ({ name: r.name, json: r.json, isNew: r.isNew }));
+      this.$emit('apply', files, `Import ${files.length} series from cloud storage`);
+    },
+
+    openMigrate() {
+      this.tab = 'migrate';
+      if (!this.sourceText) {
+        this.repoReferences().then(() => {
+          const all = new Map();
+          Object.values(this.raw).forEach((j) => this.sourcesFrom(j).forEach((s) => all.set(`${s.owner}/${s.repo}`, s)));
+          this.sourceText = [...all.keys()].join(', ');
+        });
+      }
+    },
+    async planAll() {
+      this.migrating = true;
+      try {
+        await this.repoReferences();
+        const sources = this.sourceText.split(',').map((x) => x.trim()).filter(Boolean).map((x) => {
+          const [owner, repo] = x.split('/');
+          return { owner, repo };
+        });
+        const index = remoteIndex((prefix, opts) => cloudApi.list(prefix, opts));
+        const present = new Set();
+        const prefixes = new Set();
+        for (const json of Object.values(this.raw)) {
+          for (const p of referencedRepoPaths(json, sources)) prefixes.add(PREFIX + p.split('/')[0] + '/');
+        }
+        for (const prefix of prefixes) {
+          const map = await index.preload(prefix);
+          map.forEach((v, k) => present.add(k));
+        }
+        this.migrations = Object.entries(this.raw).map(([name, json]) => {
+          const r = planMigration(json, { sources, storagePrefix: PREFIX, gatewayBase: backendUrl, exists: (p) => present.has(p) });
+          return { name, ...r, include: r.stats.replaced > 0 && r.stats.missing === 0, open: false };
+        }).filter((m) => m.stats.replaced || m.stats.missing || m.stats.alreadyMigrated);
+      } catch (e) {
+        this.$message.error('Dry run failed: ' + e.message);
+      } finally {
+        this.migrating = false;
+      }
+    },
+    applyMigration() {
+      const files = this.migrations.filter((m) => m.include).map((m) => ({ name: m.name, json: m.json, isNew: false }));
+      this.$emit('apply', files, `Move images of ${files.length} series to private storage`);
+    },
+  },
+};
+</script>
+
+<style scoped>
+.tabs-row { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+.drop { border: 2px dashed var(--line, #444); border-radius: 8px; padding: 32px; text-align: center; margin: 12px 0; }
+.drop.over { border-color: var(--accent, #5e6ad2); }
+.file-btn { display: inline-block; cursor: pointer; margin-right: 8px; }
+.field.inline { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.narrow { width: 6em; }
+.series-row { border-top: 1px solid var(--line, #333); padding: 8px 0; }
+.series-row.review .series-head b::after { content: ' • needs review'; color: var(--warning, #d4a72c); font-weight: 400; }
+.series-head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.chapters td, .chapters th { padding: 2px 6px; vertical-align: middle; }
+tr.review { background: rgba(212, 167, 44, 0.08); }
+.bar { width: 100%; height: 10px; }
+.excluded, .report { max-height: 240px; overflow: auto; font-size: 12px; }
+.is-warning { color: var(--warning, #d4a72c); }
+.is-danger { color: var(--danger, #e5484d); }
+</style>

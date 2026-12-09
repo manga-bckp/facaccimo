@@ -3,31 +3,41 @@
   "version": "1.0.1",
   "private": true,
   "scripts": {
-    "serve": "SET NODE_OPTIONS=--openssl-legacy-provider && SET 'NODE_ENV=development' && vue-cli-service serve",
-    "build": "SET NODE_OPTIONS=--openssl-legacy-provider && vue-cli-service build",
-    "lint": "SET NODE_OPTIONS=--openssl-legacy-provider && vue-cli-service lint",
-    "start": "npm run build && cd desktop-wrapper && npm run start",
-    "proxy": "node dev-cors-proxy.js"
+    "serve": "vue-cli-service serve",
+    "build": "vue-cli-service build",
+    "lint": "vue-cli-service lint",
+    "proxy": "node dev-cors-proxy.js",
+    "test": "vue-cli-service test:unit",
+    "test:watch": "vue-cli-service test:unit --watch",
+    "start": "vue-cli-service build --mode desktop --dest desktop-wrapper/dist && cd desktop-wrapper && npm run start",
+    "test:server": "npm --prefix server test",
+    "deploy:hosting": "npm run build && npx firebase-tools deploy --only hosting --project facaccimo-and-imgs"
   },
   "dependencies": {
     "@isomorphic-git/lightning-fs": "^4.6.0",
-    "buefy": "^0.9.28",
-    "bulmaswatch": "^0.8.1",
+    "buffer": "^5.7.1",
     "core-js": "^3.22.8",
+    "fflate": "^0.8.4",
+    "firebase": "^13.4.0",
     "github-api": "^3.4.0",
     "isomorphic-git": "^1.17.3",
-    "vue": "^2.6.14"
+    "naive-ui": "^2.38.0",
+    "spark-md5": "^3.0.2",
+    "vue": "^3.4.0"
   },
   "devDependencies": {
-    "@isomorphic-git/cors-proxy": "^2.7.1",
-    "@vue/cli-plugin-babel": "~5.0.4",
-    "@vue/cli-plugin-eslint": "~4.5.17",
-    "@vue/cli-service": "~4.5.0",
-    "@vue/runtime-dom": "^3.5.12",
-    "babel-eslint": "^10.1.0",
-    "eslint": "^6.7.2",
-    "eslint-plugin-vue": "^6.2.2",
-    "vue-template-compiler": "^2.6.14"
+    "@babel/eslint-parser": "^7.23.0",
+    "@vicons/ionicons5": "^0.12.0",
+    "@vue/cli-plugin-babel": "~5.0.8",
+    "@vue/cli-plugin-eslint": "~5.0.8",
+    "@vue/cli-plugin-unit-jest": "~5.0.8",
+    "@vue/cli-service": "~5.0.8",
+    "@vue/compiler-sfc": "^3.4.0",
+    "@vue/test-utils": "^2.0.0",
+    "@vue/vue3-jest": "^27.0.0",
+    "babel-jest": "^27.0.0",
+    "eslint": "^8.56.0",
+    "eslint-plugin-vue": "^9.20.0"
   },
   "eslintConfig": {
     "root": true,
@@ -35,17 +45,62 @@
       "node": true
     },
     "extends": [
-      "plugin:vue/essential",
+      "plugin:vue/vue3-essential",
       "eslint:recommended"
     ],
     "parserOptions": {
-      "parser": "babel-eslint"
+      "parser": "@babel/eslint-parser"
     },
-    "rules": {}
+    "rules": {},
+    "overrides": [
+      {
+        "files": [
+          "tests/**/*.js"
+        ],
+        "env": {
+          "jest": true
+        }
+      }
+    ]
+  },
+  "jest": {
+    "testEnvironment": "jsdom",
+    "moduleFileExtensions": [
+      "js",
+      "json",
+      "vue"
+    ],
+    "transform": {
+      "^.+\\.vue$": "@vue/vue3-jest",
+      "^.+\\.js$": "babel-jest"
+    },
+    "moduleNameMapper": {
+      "^@/(.*)$": "<rootDir>/src/$1"
+    },
+    "setupFiles": [
+      "<rootDir>/tests/unit/setup.js"
+    ],
+    "clearMocks": true,
+    "collectCoverageFrom": [
+      "src/model/**/*.js",
+      "src/*Utils.js"
+    ],
+    "testPathIgnorePatterns": [
+      "/node_modules/",
+      "<rootDir>/server/"
+    ]
+  },
+  "engines": {
+    "node": ">=18"
   },
   "browserslist": [
-    "> 1%",
     "last 2 versions",
-    "not dead"
+    "not dead",
+    "not ie 11",
+    "not op_mini all",
+    "not kaios > 0",
+    "not and_qq > 0",
+    "not and_uc > 0",
+    "not op_mob > 0"
   ]
 }
