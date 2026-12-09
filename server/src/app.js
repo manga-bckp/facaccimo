@@ -345,6 +345,19 @@ function createApp({ config, bucket, verifyIdToken, services = {}, log = console
       return publicFile({ name: file.name, metadata: meta });
     }],
 
+    // Short-lived read URLs for the storage browser's thumbnails and previews.
+    ['POST', '/api/objects/sign', async ({ body }) => {
+      const b = await body();
+      const paths = Array.isArray(b.paths) ? b.paths.slice(0, MAX_SIGN_BATCH) : [];
+      const expires = Date.now() + config.signedUrlSeconds * 1000;
+      const urls = {};
+      await Promise.all(paths.map(async (raw) => {
+        const p = safeObjectPath(String(raw), config.imagePrefix);
+        if (p && !p.endsWith('/')) [urls[raw]] = await bucket.file(p).getSignedUrl({ version: 'v4', action: 'read', expires });
+      }));
+      return { urls, expiresAt: new Date(expires).toISOString() };
+    }],
+
     ['POST', '/api/objects/copy', async ({ body }) => copyOrMove(await body(), false)],
     ['POST', '/api/objects/move', async ({ body }) => copyOrMove(await body(), true)],
 

@@ -17,10 +17,12 @@
     "@isomorphic-git/lightning-fs": "^4.6.0",
     "buffer": "^5.7.1",
     "core-js": "^3.22.8",
+    "fflate": "^0.8.4",
     "firebase": "^13.4.0",
     "github-api": "^3.4.0",
     "isomorphic-git": "^1.17.3",
     "naive-ui": "^2.38.0",
+    "spark-md5": "^3.0.2",
     "vue": "^3.4.0"
   },
   "devDependencies": {

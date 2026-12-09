@@ -1,5 +1,7 @@
 # Changelog
 
+12.09.2026 — Add bounded-memory ZIP/CBZ reader with zip-bomb and traversal protection (src/collection/archives.js)
+12.09.2026 — Add resumable, deduplicating direct-to-storage upload queue (src/cloud/uploader.js, src/cloud/api.js, server/src/app.js)
 12.09.2026 — Add Tampermonkey userscript that loads private gateway images on cubari.moe (integrations/cubari-userscript/)
 12.09.2026 — Plan JSON migration from GitHub-hosted image URLs to gateway URLs, preserving order and unrelated URLs (src/collection/migrate.js)
 12.09.2026 — Detect manga, volume, chapter, one-shot and release structure from original paths (src/collection/detect.js)
