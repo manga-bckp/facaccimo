@@ -8,6 +8,12 @@
 
     <!-- ===================== Import ===================== -->
     <div v-if="tab === 'import'" class="card"><div class="card-content"><div class="content">
+      <div v-if="resumeOp" class="resume" role="status">
+        <b>Resuming “{{ resumeOp.state.title }}”</b> ({{ resumeOp.state.status }}<template v-if="resumeOp.state.phase">, {{ resumeOp.state.phase }}</template>).
+        <span v-if="phase === 'select'">Select the same folder again: your corrections, selections and conflict policy are restored and files already in storage are skipped.</span>
+        <span v-if="resumeOp.state.failed && resumeOp.state.failed.length"> {{ resumeOp.state.failed.length }} files failed last time.</span>
+      </div>
+      <p v-if="op" class="help">Progress is saved to your account ({{ op.saveState }}).</p>
       <template v-if="phase === 'select'">
         <p>Select your whole <b>manga</b> folder, one series folder, or ZIP/CBZ archives. Nothing is renamed: storage keeps the
           original folder and file names under <code>manga/</code>, and chapter numbers only appear in the published JSON.</p>
@@ -163,12 +169,15 @@ import { UploadQueue, remoteIndex, STATUS } from '@/cloud/uploader';
 import { cloudApi, backendUrl } from '@/cloud/api';
 import { account, updateSettings } from '@/cloud/settings';
 import GitHubUtils from '@/GitHubUtils';
+import { Operation } from '@/cloud/operations';
+
+const chapterId = (c) => `${c.folder || '.'}|${c.originalGroup || ''}`;
 
 const PREFIX = 'manga/';
 
 export default {
   name: 'CollectionImport',
-  props: { existing: { type: Array, default: () => [] }, fs: { type: Object, default: null } },
+  props: { existing: { type: Array, default: () => [] }, fs: { type: Object, default: null }, resumeId: { type: String, default: '' } },
   emits: ['close', 'apply'],
   data() {
     const uploads = (account.settings && account.settings.uploads) || {};
@@ -190,6 +199,8 @@ export default {
       sourceText: '',
       migrations: [],
       migrating: false,
+      op: null,
+      resumeOp: null,
     };
   },
   computed: {
@@ -215,8 +226,37 @@ export default {
     },
   },
   watch: {
-    policy(v) { updateSettings({ uploads: { chapterPolicy: v } }); },
+    policy(v) {
+      updateSettings({ uploads: { chapterPolicy: v } });
+      if (this.op && this.plan) this.op.update({ context: { ...this.op.state.context, policy: v } });
+    },
     concurrency(v) { updateSettings({ uploads: { concurrency: v } }); },
+    // Corrections made while reviewing are saved before anything is uploaded.
+    plan: {
+      deep: true,
+      handler() {
+        if (this.phase !== 'preview' || !this.plan) return;
+        if (!this.op) this.op = markRaw(this.resumeOp || new Operation({ type: 'import', title: `Import ${this.plan.series.slice(0, 3).map((x) => x.name).join(', ')}` }));
+        this.op.update({ phase: 'reviewing', context: { policy: this.policy, corrections: this.corrections() } });
+      },
+    },
+  },
+  async mounted() {
+    if (!this.resumeId) return;
+    try {
+      const op = await Operation.load(this.resumeId);
+      if (op.state.type === 'migration') {
+        this.op = markRaw(op);
+        this.tab = 'migrate';
+        this.sourceText = op.state.context.sources || '';
+        await this.planAll();
+      } else {
+        this.resumeOp = markRaw(op);
+        if (op.state.context.policy) this.policy = op.state.context.policy;
+      }
+    } catch (e) {
+      this.$message.error('Could not load the saved operation: ' + e.message);
+    }
   },
   beforeUnmount() {
     if (this.queue && this.phase === 'uploading') this.queue.cancel();
@@ -284,14 +324,48 @@ export default {
       for (const s of result.series) {
         s.include = true;
         s.open = s.needsReview;
-        s.chapters.forEach((c) => { c.include = c.kind !== 'loose'; });
+        s.chapters.forEach((c) => {
+          c.include = c.kind !== 'loose';
+          c.originalGroup = c.group || '';
+        });
         s.archives.forEach((a) => { a.include = a.number !== null; });
         const m = matchExistingSeries(s, this.existingList, refs);
         s.target = m.match ? m.match.name : '';
         s.matchNote = m.match ? `Matched by ${m.how}` : m.ambiguous ? `Could be: ${m.ambiguous.join(', ')} — choose` : '';
       }
+      if (this.resumeOp) this.applyCorrections(result, this.resumeOp.state.context.corrections || {});
       this.plan = result;
       this.phase = 'preview';
+    },
+    // Everything the user decided in the preview, keyed by folder so it can be
+    // re-applied to a fresh scan of the same folder.
+    corrections() {
+      const out = {};
+      for (const s of this.plan.series) {
+        out[s.name] = {
+          include: s.include,
+          target: s.target,
+          chapters: Object.fromEntries(s.chapters.filter((c) => c.originalGroup !== undefined).map((c) => [chapterId(c), { include: c.include, number: c.number, volume: c.volume, title: c.title, group: c.group }])),
+          archives: Object.fromEntries(s.archives.map((a) => [a.path, { include: a.include, number: a.number }])),
+        };
+      }
+      return out;
+    },
+    applyCorrections(result, saved) {
+      let missing = 0;
+      for (const s of result.series) {
+        const c = saved[s.name];
+        if (!c) continue;
+        Object.assign(s, { include: c.include, target: c.target });
+        for (const ch of s.chapters) Object.assign(ch, (c.chapters || {})[chapterId(ch)] || {});
+        for (const a of s.archives) Object.assign(a, (c.archives || {})[a.path] || {});
+        missing += Object.keys(c.chapters || {}).filter((k) => !s.chapters.some((ch) => chapterId(ch) === k)).length;
+      }
+      const absent = Object.keys(saved).filter((n) => !result.series.some((s) => s.name === n));
+      if (missing || absent.length) this.$message.warning(`Some saved decisions did not match this folder: ${absent.length} series and ${missing} chapters are missing.`);
+    },
+    checkpoint(patch) {
+      if (this.op) this.op.update(patch);
     },
     async repoReferences() {
       const refs = new Map();
@@ -321,6 +395,9 @@ export default {
 
     async startUpload() {
       this.phase = 'uploading';
+      const title = `Import ${this.plan.series.filter((x) => x.include).map((x) => x.name).slice(0, 3).join(', ')}${this.plan.series.filter((x) => x.include).length > 3 ? '…' : ''}`;
+      this.op = markRaw(this.resumeOp && this.resumeOp.state.type === 'import' ? this.resumeOp : new Operation({ type: 'import', title }));
+      this.op.update({ status: 'running', phase: 'uploading', error: '', context: { policy: this.policy, corrections: this.corrections() } });
       window.addEventListener('beforeunload', this.guard);
       this.index = markRaw(remoteIndex((prefix, opts) => cloudApi.list(prefix, opts)));
       const queue = new UploadQueue({
@@ -331,6 +408,16 @@ export default {
         onChange: (stats) => {
           this.stats = stats;
           this.tick++;
+          const now = Date.now();
+          // At most one checkpoint every few seconds; the write itself is debounced too.
+          if (!this.lastCheckpoint || now - this.lastCheckpoint > 5000 || stats.done + stats.skipped + stats.failed === stats.total) {
+            this.lastCheckpoint = now;
+            this.checkpoint({
+              counts: { total: stats.total, done: stats.done, skipped: stats.skipped, failed: stats.failed, conflict: stats.conflict },
+              pending: queue.tasks.filter((t) => t.status === STATUS.QUEUED || t.status === STATUS.UPLOADING || t.status === STATUS.HASHING).map((t) => t.path),
+              failed: queue.tasks.filter((t) => t.status === STATUS.FAILED).slice(0, 500).map((t) => ({ path: t.path, error: t.error })),
+            });
+          }
         },
       });
       this.queue = markRaw(queue);
@@ -386,6 +473,9 @@ export default {
     finish() {
       window.removeEventListener('beforeunload', this.guard);
       this.phase = 'done';
+      const failedCount = this.queue.tasks.filter((t) => t.status === STATUS.FAILED || t.status === STATUS.CONFLICT).length;
+      this.checkpoint({ phase: failedCount ? 'uploaded with problems' : 'uploaded, not published', status: failedCount ? 'failed' : 'running' });
+      if (this.op) this.op.flush();
       const ok = new Set(this.queue.tasks.filter((t) => t.status === STATUS.DONE || (t.status === STATUS.SKIPPED && t.note === 'Already uploaded')).map((t) => t.path));
       const taken = new Set(this.existing.map((e) => e.name));
       this.results = [];
@@ -419,7 +509,16 @@ export default {
     },
     publish() {
       const files = this.results.filter((r) => r.changed).map((r) => ({ name: r.name, json: r.json, isNew: r.isNew }));
-      this.$emit('apply', files, `Import ${files.length} series from cloud storage`);
+      this.checkpoint({ phase: 'publishing', context: { ...this.op.state.context, publishing: files.map((f) => f.name) } });
+      this.$emit('apply', files, `Import ${files.length} series from cloud storage`, async (ok, error) => {
+        if (!this.op) return;
+        if (ok) await this.op.finish('done');
+        else {
+          // Uploads stay in storage; publishing can be retried from Drafts & operations.
+          this.op.update({ status: 'failed', phase: 'publish failed', error });
+          await this.op.flush();
+        }
+      });
     },
 
     openMigrate() {
@@ -450,10 +549,14 @@ export default {
           const map = await index.preload(prefix);
           map.forEach((v, k) => present.add(k));
         }
+        const saved = this.op && this.op.state.type === 'migration' ? this.op.state.context.include || {} : {};
         this.migrations = Object.entries(this.raw).map(([name, json]) => {
           const r = planMigration(json, { sources, storagePrefix: PREFIX, gatewayBase: backendUrl, exists: (p) => present.has(p) });
-          return { name, ...r, include: r.stats.replaced > 0 && r.stats.missing === 0, open: false };
+          const include = name in saved ? saved[name] && r.stats.replaced > 0 : r.stats.replaced > 0 && r.stats.missing === 0;
+          return { name, ...r, include, open: false };
         }).filter((m) => m.stats.replaced || m.stats.missing || m.stats.alreadyMigrated);
+        if (!this.op || this.op.state.type !== 'migration') this.op = markRaw(new Operation({ type: 'migration', title: 'Migrate series images to private storage' }));
+        this.op.update({ phase: 'dry run reviewed', context: { sources: this.sourceText, include: Object.fromEntries(this.migrations.map((m) => [m.name, m.include])) }, counts: { series: this.migrations.length, replace: this.migrations.reduce((n, m) => n + m.stats.replaced, 0), missing: this.migrations.reduce((n, m) => n + m.stats.missing, 0) } });
       } catch (e) {
         this.$message.error('Dry run failed: ' + e.message);
       } finally {
@@ -462,7 +565,14 @@ export default {
     },
     applyMigration() {
       const files = this.migrations.filter((m) => m.include).map((m) => ({ name: m.name, json: m.json, isNew: false }));
-      this.$emit('apply', files, `Move images of ${files.length} series to private storage`);
+      this.op.update({ phase: 'publishing', context: { ...this.op.state.context, include: Object.fromEntries(this.migrations.map((m) => [m.name, m.include])) } });
+      this.$emit('apply', files, `Move images of ${files.length} series to private storage`, async (ok, error) => {
+        if (ok) await this.op.finish('done');
+        else {
+          this.op.update({ status: 'failed', phase: 'publish failed', error });
+          await this.op.flush();
+        }
+      });
     },
   },
 };
@@ -484,4 +594,5 @@ tr.review { background: rgba(212, 167, 44, 0.08); }
 .excluded, .report { max-height: 240px; overflow: auto; font-size: 12px; }
 .is-warning { color: var(--warning, #d4a72c); }
 .is-danger { color: var(--danger, #e5484d); }
+.resume { border: 1px solid var(--accent, #5e6ad2); border-radius: 6px; padding: 8px; margin-bottom: 8px; }
 </style>

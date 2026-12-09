@@ -1,5 +1,7 @@
 # Changelog
 
+12.09.2026 — Checkpoint imports and migrations with saved corrections, resume them from a recovery page, and report publish results (src/pages/CollectionImport.vue, src/pages/RecoveryPage.vue, src/App.vue)
+12.09.2026 — Autosave unpublished series and chapter edits to the account and offer to restore them (src/cloud/seriesDraft.js, src/App.vue)
 12.09.2026 — Rebuild storage browser with virtualized grid, cached thumbnails, recursive search, destination picker, conflict policies, folder uploads and ZIP downloads (src/pages/StorageBrowser.vue, src/cloud/thumbs.js, src/cloud/transfer.js, src/cloud/zipDownload.js, src/cloud/api.js)
 12.09.2026 — Add resumable operation checkpoints stored with the account (src/cloud/operations.js)
 12.09.2026 — Add deny-all Firestore rules for backend-only collections (firestore.rules, firebase.json)

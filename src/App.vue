@@ -23,6 +23,8 @@
         <button class="btn-cancel" @click="page = IMPORT_PAGE">Import &amp; migrate</button>
         <button class="btn-cancel" @click="openStorage()">Storage</button>
         <button class="btn-cancel" @click="page = MAINTENANCE_PAGE">Maintenance</button>
+        <button class="btn-cancel" @click="page = RECOVERY_PAGE">Drafts &amp; operations</button>
+        <span v-if="draftStatus" class="draft-status" :class="draftStatus" role="status" :title="draftError">{{ draftLabel }}</span>
       </nav>
       <h1 class="page-title">{{ pageTitle }}</h1>
       <p class="page-sub" v-if="pageSub">{{ pageSub }}</p>
@@ -42,8 +44,10 @@
     <ChapterManager v-if="page === CHAPTER_MANAGER_PAGE" ref="manager" :name="fileName" :series="selectedSeries"
                     @discard="discardSeries" @save="saveSeries" @chapter="goToChapter"
                     @loading="displayLoader" @loaded="finishLoader" @dirty="markSeriesDirty"/>
-    <CollectionImport v-if="page === IMPORT_PAGE" :existing="series" :fs="fs" @close="page = SERIES_MANAGER_PAGE" @apply="applySeriesFiles"/>
+    <CollectionImport v-if="page === IMPORT_PAGE" :key="resumeOperationId" :resume-id="resumeOperationId" :existing="series" :fs="fs" @close="page = SERIES_MANAGER_PAGE" @apply="applySeriesFiles"/>
     <StorageBrowser v-if="page === STORAGE_PAGE" :key="storagePrefix" :series="series" :start-prefix="storagePrefix" @close="page = SERIES_MANAGER_PAGE"/>
+    <RecoveryPage v-if="page === RECOVERY_PAGE" @close="page = SERIES_MANAGER_PAGE" @open-series="goToSeries"
+                  @resume-import="resumeImport" @resume-migration="resumeImport"/>
     <MaintenancePage v-if="page === MAINTENANCE_PAGE" :series="series" :repo-name="repoName" @close="page = SERIES_MANAGER_PAGE"/>
     <ChapterEditor v-if="page === CHAPTER_EDITOR_PAGE" :chapterKey="chapterKey" :chapter="chapter"
                    @discard="discardChapter" @save="saveChapter" @loading="displayLoader"
@@ -66,6 +70,9 @@ import CloudConnect from "@/pages/CloudConnect";
 import CollectionImport from "@/pages/CollectionImport";
 import StorageBrowser from "@/pages/StorageBrowser";
 import MaintenancePage from "@/pages/MaintenancePage";
+import RecoveryPage from "@/pages/RecoveryPage";
+import { markRaw } from "vue";
+import { DraftSync, loadSeriesDraft } from "@/cloud/seriesDraft";
 import { deploymentMode } from "@/cloud/auth";
 import { updateSettings } from "@/cloud/settings";
 
@@ -76,6 +83,8 @@ const CHAPTER_EDITOR_PAGE = 'chapterEditor';
 const IMPORT_PAGE = 'import';
 const STORAGE_PAGE = 'storage';
 const MAINTENANCE_PAGE = 'maintenance';
+const RECOVERY_PAGE = 'recovery';
+const plain = (v) => (v ? JSON.parse(JSON.stringify(v)) : null);
 const APP_NAME = 'facaccimo';
 
 export default {
@@ -87,11 +96,15 @@ export default {
     CollectionImport,
     StorageBrowser,
     MaintenancePage,
+    RecoveryPage,
     ChapterManager,
     HomePage,
     SeriesManager
   },
   computed: {
+    draftLabel() {
+      return { unsaved: 'Draft: unsaved changes', saving: 'Draft: saving…', saved: 'Draft saved to your account', failed: 'Draft: not saved', conflict: 'Draft: changed in another browser' }[this.draftStatus] || '';
+    },
     pageTitle() {
       if (this.page === SERIES_MANAGER_PAGE) {
         return 'Series';
@@ -415,6 +428,7 @@ export default {
           this.dirty = true;
           this.originalSeries = null;
           this.seriesOpening = false;
+          await this.offerDraft(name);
           return;
         }
         this.$message.error('Failed to open ' + name + ': ' + (err && err.message ? err.message : 'unknown error'));
@@ -437,6 +451,48 @@ export default {
       this.dirty = false;
       this.originalSeries = structuredClone(series);
       this.seriesOpening = false;
+      await this.offerDraft(name);
+    },
+    // Cloud mode keeps unpublished edits in the account. Opening a series offers
+    // the saved draft, warning when GitHub changed after the draft began.
+    async offerDraft(name) {
+      this.draftSync = null;
+      this.draftStatus = '';
+      if (this.mode !== 'cloud') return;
+      this.draftSync = markRaw(new DraftSync({ fileName: name, onStatus: (s, err) => { this.draftStatus = s; this.draftError = err; } }));
+      let found;
+      try {
+        found = await loadSeriesDraft(name, plain(this.originalSeries));
+      } catch (e) {
+        this.draftStatus = 'failed';
+        this.draftError = 'Could not check for a saved draft: ' + e.message;
+        return;
+      }
+      if (!found || this.fileName !== name) return;
+      const ok = await this.$confirm({
+        title: 'Restore unpublished changes?',
+        content: 'A draft of ' + name + ' saved ' + new Date(found.savedAt).toLocaleString() + ' was found.' +
+          (found.stale ? ' The published series changed on GitHub after this draft started; restoring applies the changed fields and chapters of the draft on top of the current version, replacing those parts.' : ''),
+        positiveText: 'Restore draft',
+        negativeText: 'Keep published version',
+        type: found.stale ? 'warning' : 'info'
+      });
+      if (!ok || this.fileName !== name) return;
+      this.selectedSeries = Series.fromJson(found.series);
+      this.dirty = true;
+      if (found.openChapter && found.openChapter.key) {
+        this.goToChapter(found.openChapter.key, found.openChapter.chapter);
+      }
+    },
+    queueDraft() {
+      if (!this.draftSync || this.draftSync.fileName !== this.fileName || !this.selectedSeries) return;
+      if (this.page !== CHAPTER_MANAGER_PAGE && this.page !== CHAPTER_EDITOR_PAGE) return;
+      const extra = this.page === CHAPTER_EDITOR_PAGE && this.chapter ? { openChapter: { key: this.chapterKey, chapter: plain(this.chapter) } } : {};
+      this.draftSync.schedule(plain(this.originalSeries), plain(this.selectedSeries), extra);
+    },
+    resumeImport(id) {
+      this.resumeOperationId = id;
+      this.page = IMPORT_PAGE;
     },
     seriesFingerprint(series) {
       const norm = value => {
@@ -511,6 +567,7 @@ export default {
           type: 'warning'
         });
         if (!ok) return;
+        if (this.draftSync) this.draftSync.discard().catch(() => {});
       }
       this.page = SERIES_MANAGER_PAGE;
       // Keep dirty=true for a new (unsaved) series: it has no original to
@@ -523,8 +580,8 @@ export default {
     },
     // Commits imported or migrated series files together; nothing is reported as
     // saved unless the push succeeded.
-    async applySeriesFiles(files, message) {
-      if (!files.length) return;
+    async applySeriesFiles(files, message, done = () => {}) {
+      if (!files.length) return done(true);
       this.loadingStatus = 'Publishing ' + files.length + ' series';
       this.loading = true;
       try {
@@ -539,10 +596,12 @@ export default {
           DiscordWebhook.sendAll(this.discordWebhook, embeds).catch(err => console.error('Discord webhook failed:', err));
         }
         this.$message.success('Published ' + files.length + ' series');
+        await done(true);
         this.page = SERIES_MANAGER_PAGE;
       } catch (e) {
         console.error(e);
         this.$message.error((e && e.remoteChanged ? 'The repository changed on GitHub; reload and run the import again. ' : 'Publishing failed: ') + (e && e.message ? e.message : ''));
+        await done(false, e && e.message ? e.message : 'unknown error');
       } finally {
         this.loading = false;
         this.loadingStatus = '';
@@ -719,6 +778,8 @@ export default {
       }
       this.originalSeries = structuredClone(series);
       this.dirty = false;
+      // The draft is only removed once the push has succeeded.
+      if (this.draftSync && this.draftSync.fileName === name) this.draftSync.discard().catch(err => console.error('Draft cleanup failed:', err));
       const embeds = [];
       if (diffEntries) {
         diffEntries.forEach(entry => {
@@ -791,6 +852,7 @@ export default {
       return Math.max(0, (doc.scrollHeight || 0) - window.innerHeight);
     },
     onBeforeUnload(event) {
+      if (this.draftSync) this.draftSync.flush();
       if (this.dirty) {
         event.preventDefault();
         // Modern browsers only need preventDefault(); avoid the deprecated returnValue.
@@ -839,6 +901,8 @@ export default {
   },
 
   watch: {
+    selectedSeries: { deep: true, handler() { this.queueDraft(); } },
+    chapter: { deep: true, handler() { this.queueDraft(); } },
     page() {
       this.$nextTick(() => {
         const el = document.querySelector('.page-title');
@@ -856,6 +920,10 @@ export default {
       IMPORT_PAGE,
       STORAGE_PAGE,
       MAINTENANCE_PAGE,
+      RECOVERY_PAGE,
+      resumeOperationId: '',
+      draftStatus: '',
+      draftError: '',
       HOME_PAGE: HOME_PAGE,
       SERIES_MANAGER_PAGE: SERIES_MANAGER_PAGE,
       CHAPTER_MANAGER_PAGE: CHAPTER_MANAGER_PAGE,
@@ -927,4 +995,10 @@ export default {
     font-size: 13px;
   }
   .loading-dismiss:hover { background: var(--surface-3); }
+</style>
+<style scoped>
+  .cloud-nav { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 8px 24px; }
+  .draft-status { font-size: 12px; color: var(--ink-3); margin-left: auto; }
+  .draft-status.failed, .draft-status.conflict { color: var(--danger, #e5484d); }
+  .draft-status.unsaved, .draft-status.saving { color: var(--warning, #d4a72c); }
 </style>
