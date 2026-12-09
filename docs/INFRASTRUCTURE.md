@@ -98,7 +98,7 @@ gcloud run deploy facaccimo-backend --source=server --region=$REGION \
   --cpu=1 --memory=512Mi --concurrency=80 --timeout=120 \
   --cpu-throttling \
   --set-secrets=IMAGE_ACCESS_KEY=FACACCIMO_IMAGE_ACCESS_KEY:latest \
-  --set-env-vars="^@^IMAGE_BUCKET=$BUCKET@FIREBASE_PROJECT_ID=$PROJECT@ADMIN_EMAILS=you@example.com@APP_ORIGINS=https://facaccimo-and-imgs-52763.web.app,https://facaccimo-and-imgs-52763.firebaseapp.com@GATEWAY_ORIGINS=https://cubari.moe"
+  --set-env-vars="^@^IMAGE_BUCKET=$BUCKET@FIREBASE_PROJECT_ID=$PROJECT@GOOGLE_CLOUD_PROJECT=$PROJECT@ADMIN_UIDS=<your Firebase UID>@FIRESTORE_ENABLED=1@SIGNED_URLS=1@APP_ORIGINS=https://facaccimo-and-imgs-52763.web.app,https://facaccimo-and-imgs-52763.firebaseapp.com@GATEWAY_ORIGINS=https://cubari.moe"
 ```
 
 - `--allow-unauthenticated` lets requests reach the container. The container then does its own authentication: Firebase ID tokens for `/api/*` and the image key for `/img/*`. Cubari and the extension can't present Google IAM credentials, so Cloud Run IAM can't do this job.
@@ -115,6 +115,26 @@ curl -s -o /dev/null -w '%{http_code}\n' $URL/img/manga/none.jpg   # 401
 ```
 
 Put `$URL` in `VUE_APP_BACKEND_URL` in `.env.production.local`.
+
+## 6a. Firestore, credential secrets and signed URLs (modify)
+
+The backend keeps the GitHub token and Discord webhook in Secret Manager and never returns them to the browser.
+Create the secrets empty; the app adds the first version when you save a token in Settings.
+
+```bash
+gcloud firestore databases create --location=$REGION --type=firestore-native   # skip if one exists
+for S in FACACCIMO_GITHUB_PAT FACACCIMO_DISCORD_WEBHOOK; do
+  gcloud secrets describe $S >/dev/null 2>&1 || gcloud secrets create $S --replication-policy=automatic
+  for R in roles/secretmanager.secretAccessor roles/secretmanager.secretVersionAdder roles/secretmanager.secretVersionManager; do
+    gcloud secrets add-iam-policy-binding $S --member=serviceAccount:$SA --role=$R
+  done
+done
+gcloud projects add-iam-policy-binding $PROJECT --member=serviceAccount:$SA --role=roles/datastore.user
+# Signed URLs (SIGNED_URLS=1): the service account signs as itself.
+gcloud iam service-accounts add-iam-policy-binding $SA --member=serviceAccount:$SA --role=roles/iam.serviceAccountTokenCreator
+```
+
+Get your UID for `ADMIN_UIDS` from Firebase console → Authentication → Users after signing in once. Production fails closed when it is empty.
 
 ## 7. Deploy the frontend (modify)
 

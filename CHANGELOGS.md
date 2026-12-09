@@ -1,5 +1,6 @@
 # Changelog
 
+12.09.2026 — Document Firestore, credential secrets, signed-URL IAM and progress audit (docs/INFRASTRUCTURE.md, docs/PROGRESS.md, AGENTS.md)
 12.09.2026 — Add storage maintenance page with usage, orphan, missing-image, duplicate and BRL cost reports (src/collection/maintenance.js, src/pages/MaintenancePage.vue, src/App.vue)
 12.09.2026 — Add storage browser with signed thumbnails, rename, move, delete and upload (src/pages/StorageBrowser.vue, src/App.vue)
 12.09.2026 — Add collection import and series migration page with batch publish (src/collection/buildSeries.js, src/pages/CollectionImport.vue, src/GitHubUtils.js, src/App.vue)

@@ -5,8 +5,10 @@
 `facaccimo` is a **static, client-side web app** for managing
 [cubari.moe](https://cubari.moe) manga sources that live as JSON files in a
 GitHub repository. The browser clones the repo in-memory, lets the user edit
-series/chapter metadata, and commits the result back to GitHub. There is no
-server-side component and no database.
+series/chapter metadata, and commits the result back to GitHub. In local/desktop
+mode there is no server. In cloud mode a Cloud Run backend (`server/`) keeps
+credentials in Secret Manager, settings in Firestore, relays git, and serves
+private images from Cloud Storage (see `docs/INFRASTRUCTURE.md`).
 
 - **Repository:** https://github.com/stirante/facaccimo
 - **Version:** 1.0.1 (`package.json`)
