@@ -1,5 +1,7 @@
 # Changelog
 
+12.09.2026 — Plan JSON migration from GitHub-hosted image URLs to gateway URLs, preserving order and unrelated URLs (src/collection/migrate.js)
+12.09.2026 — Detect manga, volume, chapter, one-shot and release structure from original paths (src/collection/detect.js)
 12.09.2026 — Restore GitHub connection after Google sign-in using the server-held PAT, migrate legacy browser credentials (src/pages/CloudConnect.vue, src/GitHubUtils.js, src/DiscordWebhook.js, src/App.vue)
 12.09.2026 — Add debounced, versioned account settings and draft sync client (src/cloud/settings.js)
 12.09.2026 — Store the GitHub PAT and Discord webhook in Secret Manager, relay git and send notifications server-side (server/src/github.js, server/src/discord.js, server/src/secrets.js)
