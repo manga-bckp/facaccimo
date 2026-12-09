@@ -1,8 +1,22 @@
+import { cloudRequest } from './cloud/api';
+
+// Marks a webhook that is stored on the backend; the URL itself never reaches the browser.
+export const SERVER_WEBHOOK = 'server';
+
 export default class DiscordWebhook {
 
     // Discord webhooks accept browser fetch calls directly (they send
     // Access-Control-Allow-Origin: *), so no proxy is needed.
     static async send(webhookUrl, payload, retries = 1) {
+        if (webhookUrl === SERVER_WEBHOOK) {
+            try {
+                const r = await cloudRequest('/api/discord/send', { method: 'POST', body: { messages: [payload] } });
+                return r.failed === 0;
+            } catch (e) {
+                console.error('Discord notification failed:', e && e.message ? e.message : e);
+                return false;
+            }
+        }
         if (!webhookUrl || !/^https?:\/\/(discord\.com|discordapp\.com)\/api\/webhooks\//.test(webhookUrl)) return false;
         const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const timer = controller ? setTimeout(() => controller.abort(), 15000) : null;

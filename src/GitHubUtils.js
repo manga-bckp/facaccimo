@@ -4,6 +4,25 @@ import * as http from "isomorphic-git/http/web"
 import LightningFS from "@isomorphic-git/lightning-fs"
 import Requestable from "github-api/dist/components/Requestable";
 import CorsProxy from "./CorsProxy";
+import { deploymentMode, idToken } from "./cloud/auth";
+import { backendUrl, cloudRequest } from "./cloud/api";
+
+// In cloud mode the PAT lives in Secret Manager: REST calls go through the
+// backend's fixed endpoints and git traffic through its per-repository relay.
+const CLOUD = () => deploymentMode === 'cloud';
+
+function repoPath(fullName) {
+    return String(fullName || '').split('/').map(encodeURIComponent).join('/');
+}
+
+function remoteUrl(fullName) {
+    return CLOUD() ? `${backendUrl}/git/${repoPath(fullName)}.git` : 'https://github.com/' + repoPath(fullName);
+}
+
+async function transport() {
+    if (!CLOUD()) return { corsProxy: CorsProxy.getProxyUrl() };
+    return { headers: { Authorization: 'Bearer ' + await idToken() } };
+}
 
 // Rejections can be non-Error values or Errors without a message string.
 function errorMessage(err) {
@@ -38,6 +57,20 @@ export default class GitHubUtils {
     // The user list defaults to 30 entries per page and caps at 100, so walk
     // the pages instead of showing only the first page.
     static async getAllRepos(username, pat) {
+        if (CLOUD()) {
+            const repos = [];
+            for (let page = 1; page <= 50; page++) {
+                const res = await cloudRequest('/api/github/repos', { query: { page } });
+                repos.push(...res.repos.map(r => ({
+                    full_name: r.fullName,
+                    private: r.private,
+                    default_branch: r.defaultBranch,
+                    permissions: { push: r.canPush },
+                })));
+                if (!res.hasMore) break;
+            }
+            return repos;
+        }
         const repos = [];
         let page = 1;
         while (page <= 50) {
@@ -55,6 +88,7 @@ export default class GitHubUtils {
 
 
     static getEmail(username, pat) {
+        if (CLOUD()) return cloudRequest('/api/github/email').then(r => r.email || '');
         let gh = this.createGH(username, pat);
         return gh.getUser().getEmails().then(value => {
             const data = (value && value.data) || [];
@@ -68,6 +102,10 @@ export default class GitHubUtils {
     }
 
     static createRepo(username, pat, repoName, isPrivate = false) {
+        if (CLOUD()) {
+            return cloudRequest('/api/github/repos', { method: 'POST', body: { name: repoName, private: isPrivate } })
+                .then(r => ({ data: { full_name: r.fullName, default_branch: r.defaultBranch } }));
+        }
         let gh = this.createGH(username, pat);
         return gh.getUser().createRepo({
             name: repoName,
@@ -76,14 +114,14 @@ export default class GitHubUtils {
         });
     }
 
-    static cloneRepo(fullName) {
+    static async cloneRepo(fullName) {
         const fs = new LightningFS('fs-' + Date.now(), { wipe: true });
         return git.clone({
             fs: fs,
             http: http,
             dir: '/',
-            corsProxy: CorsProxy.getProxyUrl(),
-            url: 'https://github.com/' + String(fullName || '').split('/').map(encodeURIComponent).join('/')
+            ...(await transport()),
+            url: remoteUrl(fullName)
         })
             .then(() => {
                 return fs;
@@ -100,7 +138,7 @@ export default class GitHubUtils {
                                 fs: fs,
                                 dir: '/',
                                 remote: 'origin',
-                                url: 'https://github.com/' + fullName
+                                url: remoteUrl(fullName)
                             })
                         })
                         .then(() => {
@@ -138,15 +176,16 @@ export default class GitHubUtils {
         return promise.then(() => GitHubUtils.pushOnly(fs, username, pat));
     }
 
-    static pushOnly(fs, username, pat, force = false) {
+    static async pushOnly(fs, username, pat, force = false) {
         let authFailed = false;
+        const cloud = CLOUD();
         return git.push({
             fs: fs,
             dir: '/',
             http: http,
-            corsProxy: CorsProxy.getProxyUrl(),
+            ...(await transport()),
             force: force,
-            onAuth: () => ({ username: username, password: pat }),
+            onAuth: cloud ? undefined : () => ({ username: username, password: pat }),
             onAuthFailure: () => {
                 authFailed = true;
                 return { cancel: true };
@@ -250,6 +289,7 @@ export default class GitHubUtils {
     }
 
     static getTopics(repo, username, pat) {
+        if (CLOUD()) return cloudRequest('/api/github/topics', { query: { repo } }).then(r => ({ data: r }));
         return new RepositoryExtension(repo, {
             username: username,
             password: pat
@@ -257,6 +297,7 @@ export default class GitHubUtils {
     }
 
     static setTopics(topics, repo, username, pat) {
+        if (CLOUD()) return cloudRequest('/api/github/topics', { method: 'PUT', body: { repo, names: topics } }).then(r => ({ data: r }));
         return new RepositoryExtension(repo, {
             username: username,
             password: pat

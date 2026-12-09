@@ -21,7 +21,15 @@
       <h1 class="page-title">{{ pageTitle }}</h1>
       <p class="page-sub" v-if="pageSub">{{ pageSub }}</p>
     </header>
-    <HomePage v-if="page === HOME_PAGE" @finished="cloneRepo" @loading="displayLoader"
+    <div v-if="mode === 'misconfigured'" class="section" role="alert">
+      <div class="card"><div class="card-content"><div class="content">
+        <p><b>Facaccimo is not configured.</b> This build has no Firebase/backend settings, so management is disabled.</p>
+        <p>Set the <code>VUE_APP_FIREBASE_*</code> and <code>VUE_APP_BACKEND_URL</code> values (see <code>.env.example</code>) and rebuild.
+          For a local-only build, set <code>VUE_APP_LOCAL_MODE=1</code> explicitly.</p>
+      </div></div></div>
+    </div>
+    <CloudConnect v-else-if="page === HOME_PAGE && mode === 'cloud'" @finished="cloneRepo"/>
+    <HomePage v-else-if="page === HOME_PAGE" @finished="cloneRepo" @loading="displayLoader"
               @loaded="finishLoader"/>
     <SeriesManager v-if="page === SERIES_MANAGER_PAGE" :series="series" @series="goToSeries"
                    @delete="deleteSeries" @show="showUrl"/>
@@ -45,6 +53,9 @@ import ChapterEditor from "@/pages/ChapterEditor";
 import DiscordWebhook from "./DiscordWebhook";
 import CorsProxy from "@/CorsProxy";
 import CloudAccount from "@/components/CloudAccount";
+import CloudConnect from "@/pages/CloudConnect";
+import { deploymentMode } from "@/cloud/auth";
+import { updateSettings } from "@/cloud/settings";
 
 const HOME_PAGE = 'home';
 const SERIES_MANAGER_PAGE = 'seriesManager';
@@ -57,6 +68,7 @@ export default {
   components: {
     ChapterEditor,
     CloudAccount,
+    CloudConnect,
     ChapterManager,
     HomePage,
     SeriesManager
@@ -142,7 +154,8 @@ export default {
           return;
         }
         this.email = email;
-        window.localStorage.setItem('email', this.email);
+        if (deploymentMode === 'cloud') updateSettings({ github: { email } });
+        else window.localStorage.setItem('email', this.email);
       }
       this.loading = true;
       this.loadingStatus = 'Cloning repo';
@@ -789,6 +802,7 @@ export default {
   },
   data: function () {
     return {
+      mode: deploymentMode,
       HOME_PAGE: HOME_PAGE,
       SERIES_MANAGER_PAGE: SERIES_MANAGER_PAGE,
       CHAPTER_MANAGER_PAGE: CHAPTER_MANAGER_PAGE,

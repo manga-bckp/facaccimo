@@ -1,5 +1,7 @@
 # Changelog
 
+12.09.2026 — Restore GitHub connection after Google sign-in using the server-held PAT, migrate legacy browser credentials (src/pages/CloudConnect.vue, src/GitHubUtils.js, src/DiscordWebhook.js, src/App.vue)
+12.09.2026 — Add debounced, versioned account settings and draft sync client (src/cloud/settings.js)
 12.09.2026 — Store the GitHub PAT and Discord webhook in Secret Manager, relay git and send notifications server-side (server/src/github.js, server/src/discord.js, server/src/secrets.js)
 12.09.2026 — Add Firestore-backed account settings and drafts with optimistic versioning (server/src/settings.js)
 12.09.2026 — Verify uploads by content sniffing, exclude repository/system files, add signed URL batches for readers (server/src/app.js, server/src/security.js)
