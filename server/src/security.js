@@ -1,0 +1,79 @@
+'use strict';
+
+const crypto = require('crypto');
+
+const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/avif', 'image/gif']);
+
+function digest(value) {
+  return crypto.createHash('sha256').update(String(value)).digest();
+}
+
+// Hashing first makes the comparison length-independent, so it is constant time.
+function matchesAnyKey(candidate, keys) {
+  if (!candidate || !keys.length) return false;
+  const c = digest(candidate);
+  let ok = false;
+  for (const key of keys) {
+    if (crypto.timingSafeEqual(c, digest(key))) ok = true;
+  }
+  return ok;
+}
+
+function bearer(req) {
+  const header = req.headers.authorization || '';
+  const m = /^Bearer\s+(.+)$/i.exec(header);
+  return m ? m[1].trim() : '';
+}
+
+// Validates an object path relative to the bucket and confines it to `prefix`.
+// Returns the normalized path or null.
+function safeObjectPath(path, prefix) {
+  if (typeof path !== 'string') return null;
+  if (!path || Buffer.byteLength(path, 'utf8') > 1024) return null;
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f\\]/.test(path)) return null;
+  if (path.startsWith('/')) return null;
+  const segments = path.split('/');
+  const isFolder = path.endsWith('/');
+  const parts = isFolder ? segments.slice(0, -1) : segments;
+  if (parts.some((s) => s === '' || s === '.' || s === '..')) return null;
+  if (!path.startsWith(prefix)) return null;
+  return path;
+}
+
+// Fixed-window counter of failed authentications per client.
+class FailureLimiter {
+  constructor(limitPerMinute, now = () => Date.now()) {
+    this.limit = limitPerMinute;
+    this.now = now;
+    this.windows = new Map();
+  }
+
+  key(req) {
+    const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    return fwd || (req.socket && req.socket.remoteAddress) || 'unknown';
+  }
+
+  blocked(req) {
+    const entry = this.windows.get(this.key(req));
+    return !!entry && entry.start + 60000 > this.now() && entry.count >= this.limit;
+  }
+
+  fail(req) {
+    const k = this.key(req);
+    const now = this.now();
+    const entry = this.windows.get(k);
+    if (!entry || entry.start + 60000 <= now) {
+      this.windows.set(k, { start: now, count: 1 });
+    } else {
+      entry.count += 1;
+    }
+    if (this.windows.size > 10000) {
+      for (const [key, e] of this.windows) {
+        if (e.start + 60000 <= now) this.windows.delete(key);
+      }
+    }
+  }
+}
+
+module.exports = { IMAGE_TYPES, matchesAnyKey, bearer, safeObjectPath, FailureLimiter };
