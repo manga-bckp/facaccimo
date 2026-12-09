@@ -9,7 +9,7 @@
       </header>
 
       <div class="toolbar">
-        <label class="btn-cancel file-btn">Upload here<input type="file" :multiple="!single" accept="image/*" hidden @change="upload"></label>
+        <label class="btn-cancel file-btn">Upload here<input type="file" :multiple="!single" accept="image/*,.zip,.cbz,.rar,.cbr,.7z,.cb7,.pdf" hidden @change="upload"></label>
         <input class="input" v-model="newName" placeholder="New folder" aria-label="New folder name">
         <button class="btn-cancel" :disabled="!validName(newName)" @click="createFolder">Create</button>
         <span v-if="status" class="help" role="status">{{ status }}</span>
@@ -23,8 +23,9 @@
       </ul>
 
       <div class="grid">
-        <figure v-for="f in files" :key="f.path" :class="{ sel: picked.has(f.path) }" @click="toggle(f.path)">
-          <img v-if="thumbs[f.path]" :src="thumbs[f.path]" :alt="name(f.path)" loading="lazy">
+        <figure v-for="f in files" :key="f.path" :class="{ sel: picked.has(f.path) || docSelection(f.path) }" @click="isDocument(f.path) ? openDocument(f) : toggle(f.path)">
+          <div v-if="isDocument(f.path)" class="ph doc">{{ ext(f.path) }}<small v-if="docSelection(f.path)">{{ docSelection(f.path) }} pages</small></div>
+          <img v-else-if="thumbs[f.path]" :src="thumbs[f.path]" :alt="name(f.path)" loading="lazy">
           <div v-else class="ph"></div>
           <figcaption>{{ name(f.path) }}</figcaption>
         </figure>
@@ -32,10 +33,30 @@
       <p v-if="nextPageToken"><button class="btn-cancel" @click="more">Load more</button></p>
       <p v-if="!loading && !files.length && !folders.length" class="help">This folder is empty. Upload images or create a folder.</p>
 
+      <div v-if="doc" class="docpanel" role="region" :aria-label="'Pages of ' + doc.name">
+        <p><b>{{ doc.name }}</b> · {{ doc.format ? doc.format.toUpperCase() : '' }} · {{ doc.status === 'ready' ? doc.pageCount + ' pages' : doc.status }}
+          <span v-if="doc.error" class="help">{{ doc.error }}</span></p>
+        <p v-if="doc.status === 'ready'">
+          <label>Pages <input class="input narrow" v-model="docRange" placeholder="1-5, 8" aria-label="Page range"></label>
+          <button class="btn-cancel" @click="docPick(range(1, doc.pageCount))">All pages</button>
+          <button class="btn-primary" @click="docPick(parseRange(docRange, doc.pageCount))">Use range</button>
+          <button class="btn-cancel" @click="docPick([])">None</button>
+          <button class="btn-cancel" @click="closeDocument">Done</button>
+        </p>
+        <div v-if="doc.status === 'ready'" class="grid small">
+          <figure v-for="n in docShown" :key="n" :class="{ sel: (docPages[doc.id] || []).includes(n) }" @click="docToggle(n)">
+            <img v-if="docThumbs[n]" :src="docThumbs[n]" :alt="'Page ' + n">
+            <div v-else class="ph"></div>
+            <figcaption>{{ n }}</figcaption>
+          </figure>
+        </div>
+        <p v-if="doc.status === 'ready' && docShown.length < doc.pageCount"><button class="btn-cancel" @click="showMoreDocPages">Show more pages</button></p>
+      </div>
+
       <footer class="foot">
         <span class="help">{{ summary }}</span>
         <button v-if="!single" class="btn-cancel" :disabled="!files.length" @click="pickAll">Select all in this folder</button>
-        <button class="btn-primary" :disabled="!picked.size && !pickedFolders.size" @click="confirm">{{ single ? 'Use image' : 'Add selected' }}</button>
+        <button class="btn-primary" :disabled="!picked.size && !pickedFolders.size && !Object.values(docPages).some((p) => p.length)" @click="confirm">{{ single ? 'Use image' : 'Add selected' }}</button>
       </footer>
     </div>
   </div>
@@ -43,19 +64,20 @@
 
 <script>
 import { markRaw } from 'vue';
-import { cloudApi, gatewayUrl } from '@/cloud/api';
+import { cloudApi, gatewayUrl, documentPageUrl, documentPagePreview } from '@/cloud/api';
 import { naturalCompare } from '@/collection/detect';
 import { ThumbLoader } from '@/cloud/thumbs';
 import { UploadQueue, remoteIndex, STATUS } from '@/cloud/uploader';
 
 const ROOT = 'manga/';
+const DOC_RE = /\.(zip|cbz|rar|cbr|7z|cb7|pdf)$/i;
 
 export default {
   name: 'CloudImagePicker',
   props: { start: { type: String, default: ROOT }, single: { type: Boolean, default: false } },
   emits: ['close', 'pick'],
   data() {
-    return { prefix: ROOT, folders: [], files: [], nextPageToken: null, loading: false, picked: new Set(), pickedFolders: new Set(), thumbs: {}, status: '', newName: '', epoch: 0 };
+    return { prefix: ROOT, folders: [], files: [], nextPageToken: null, loading: false, picked: new Set(), pickedFolders: new Set(), thumbs: {}, status: '', newName: '', epoch: 0, doc: null, docRange: '', docPages: {}, docOrder: [], docThumbs: {}, docShown: [], docEpoch: 0 };
   },
   computed: {
     crumbs() {
@@ -82,6 +104,7 @@ export default {
   },
   beforeUnmount() {
     this.loader.destroy();
+    this.closeDocument();
   },
   methods: {
     name: (p) => p.split('/').pop(),
@@ -105,6 +128,7 @@ export default {
         this.files.push(...added);
         this.nextPageToken = page.nextPageToken;
         for (const f of added) {
+          if (DOC_RE.test(f.path)) continue;
           const url = this.loader.want({ path: f.path, md5: f.md5 }, (u) => {
             if (epoch === this.epoch) this.thumbs = { ...this.thumbs, [f.path]: u };
           });
@@ -164,6 +188,81 @@ export default {
       } while (pageToken);
       return out;
     },
+    isDocument(p) {
+      return DOC_RE.test(p);
+    },
+    ext(p) {
+      const m = DOC_RE.exec(p);
+      return m ? m[1].toUpperCase() : '';
+    },
+    docSelection(path) {
+      const id = this.docOrder.find((d) => d.path === path);
+      return id && (this.docPages[id.id] || []).length;
+    },
+    range(a, b) {
+      return Array.from({ length: Math.max(0, b - a + 1) }, (_, i) => a + i);
+    },
+    // "1-5, 8, 10-" → page numbers within 1..max, in the order written.
+    parseRange(text, max) {
+      const out = [];
+      for (const part of String(text).split(',')) {
+        const m = /^\s*(\d+)?\s*(-)?\s*(\d+)?\s*$/.exec(part);
+        if (!m || (!m[1] && !m[3])) continue;
+        const a = Number(m[1] || 1);
+        const b = m[2] ? Number(m[3] || max) : a;
+        for (let n = Math.max(1, a); n <= Math.min(max, b); n++) out.push(n);
+      }
+      return [...new Set(out)];
+    },
+    async openDocument(f) {
+      this.docEpoch++;
+      this.revokeDocThumbs();
+      this.doc = { name: this.name(f.path), path: f.path, status: 'indexing…' };
+      try {
+        const existing = (await cloudApi.documents({ path: f.path })).documents.find((d) => d.status === 'ready' && d.generation === f.generation);
+        const rec = existing ? await cloudApi.document(existing.id) : await cloudApi.indexDocument(f.path);
+        this.doc = { ...rec, name: this.name(f.path) };
+        if (!this.docOrder.some((d) => d.id === rec.id)) this.docOrder.push({ id: rec.id, path: f.path });
+        this.docShown = [];
+        this.showMoreDocPages();
+      } catch (e) {
+        this.doc = { ...this.doc, status: 'failed', error: e.message };
+      }
+    },
+    // Previews load a few at a time, only for pages on screen, and stop when the panel closes.
+    async showMoreDocPages() {
+      const start = this.docShown.length + 1;
+      const add = this.range(start, Math.min(this.doc.pageCount, start + 23));
+      this.docShown = [...this.docShown, ...add];
+      const epoch = this.docEpoch;
+      const id = this.doc.id;
+      for (const n of add) {
+        if (epoch !== this.docEpoch) return;
+        try {
+          const blob = await documentPagePreview(id, n);
+          if (epoch !== this.docEpoch) return;
+          this.docThumbs = { ...this.docThumbs, [n]: URL.createObjectURL(blob) };
+        } catch (e) {
+          if (e.status === 503) await new Promise((r) => setTimeout(r, 2000));
+        }
+      }
+    },
+    revokeDocThumbs() {
+      Object.values(this.docThumbs).forEach((u) => URL.revokeObjectURL(u));
+      this.docThumbs = {};
+    },
+    closeDocument() {
+      this.docEpoch++;
+      this.revokeDocThumbs();
+      this.doc = null;
+    },
+    docPick(pages) {
+      this.docPages = { ...this.docPages, [this.doc.id]: pages };
+    },
+    docToggle(n) {
+      const cur = this.docPages[this.doc.id] || [];
+      this.docPick(cur.includes(n) ? cur.filter((x) => x !== n) : [...cur, n].sort((a, b) => a - b));
+    },
     async confirm() {
       this.status = 'Collecting images…';
       const paths = [...this.picked];
@@ -171,8 +270,11 @@ export default {
       for (const f of [...this.pickedFolders].sort(naturalCompare)) {
         paths.push(...(await this.listAll(f)).map((x) => x.path).sort(naturalCompare));
       }
-      const ordered = this.pickedFolders.size ? [...new Set(paths)] : paths.sort(naturalCompare);
-      this.$emit('pick', ordered.map((p) => gatewayUrl(p)), ordered);
+      const ordered = (this.pickedFolders.size ? [...new Set(paths)] : paths.sort(naturalCompare)).filter((p) => !DOC_RE.test(p));
+      // Document pages follow the images, documents in the order they were opened.
+      const docRefs = this.docOrder.flatMap((d) => (this.docPages[d.id] || []).map((n) => ({ url: documentPageUrl(d.id, n), ref: `doc:${d.id}/${n}` })));
+      this.closeDocument();
+      this.$emit('pick', [...ordered.map((p) => gatewayUrl(p)), ...docRefs.map((d) => d.url)], [...ordered, ...docRefs.map((d) => d.ref)]);
     },
   },
 };
@@ -192,4 +294,7 @@ figure.sel { border-color: var(--accent, #5e6ad2); }
 figure img, .ph { width: 100%; height: 140px; object-fit: contain; background: rgba(127, 127, 127, 0.1); }
 figcaption { font-size: 11px; word-break: break-all; }
 .file-btn { cursor: pointer; }
+.ph.doc { display: flex; flex-direction: column; align-items: center; justify-content: center; font-weight: 600; }
+.docpanel { border-top: 1px solid var(--hair, #333); margin-top: 8px; padding-top: 8px; max-height: 40vh; overflow: auto; }
+.grid.small { grid-template-columns: repeat(auto-fill, minmax(80px, 1fr)); }
 </style>

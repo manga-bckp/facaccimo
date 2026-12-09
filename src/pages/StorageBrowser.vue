@@ -22,7 +22,7 @@
       <select class="input" v-model="sort" aria-label="Sort">
         <option value="name">Name</option><option value="size">Size</option><option value="updated">Updated</option>
       </select>
-      <label class="btn-cancel file-btn">Upload files<input type="file" multiple accept="image/*" hidden @change="uploadPicked($event, false)"></label>
+      <label class="btn-cancel file-btn">Upload files<input type="file" multiple accept="image/*,.zip,.cbz,.rar,.cbr,.7z,.cb7,.pdf" hidden @change="uploadPicked($event, false)"></label>
       <label class="btn-cancel file-btn">Upload folder<input type="file" webkitdirectory multiple hidden @change="uploadPicked($event, true)"></label>
       <select class="input" v-model="uploadPolicy" aria-label="When an uploaded file exists">
         <option value="ask">Ask on conflicts</option><option value="skip">Skip existing</option><option value="replace">Replace existing</option><option value="keepBoth">Keep both</option>
@@ -62,7 +62,7 @@
         <div class="grid" :style="{ transform: `translateY(${firstRow * ROW_H}px)`, gridTemplateColumns: `repeat(${cols}, 1fr)` }">
           <figure v-for="f in visibleFiles" :key="f.path" :class="{ sel: selected.has(f.path) }" @click="toggle(f.path, $event)" @dblclick="inspect(f)">
             <img v-if="thumbs[thumbKey(f)]" :src="thumbs[thumbKey(f)]" :alt="name(f.path)" draggable="false">
-            <div v-else class="ph"></div>
+            <div v-else class="ph" :class="{ doc: isDoc(f.path) }">{{ isDoc(f.path) ? docType(f.path) : '' }}</div>
             <figcaption :title="f.path">{{ searchInfo ? f.path.slice(ROOT.length) : name(f.path) }}<br>
               <span class="help">{{ kib(f.size) }}<template v-if="refsFor(f.path).length"> · {{ refsFor(f.path).length }} refs</template></span></figcaption>
           </figure>
@@ -122,7 +122,27 @@
           <tr><td>Updated</td><td>{{ details.file.updated }}</td></tr>
           <tr><td>Earlier paths (still served)</td><td><div v-for="a in details.aliases" :key="a"><code>{{ a }}</code></div><span v-if="!details.aliases.length">none</span></td></tr>
           <tr><td>Used by</td><td><div v-for="r in details.refs" :key="r">{{ r }}</div><span v-if="!details.refs.length">no loaded series</span></td></tr>
+          <template v-if="details.isDocument">
+            <tr><td>Document</td><td>
+              <template v-if="details.doc">
+                <code>{{ details.doc.id }}</code> · {{ details.doc.format ? details.doc.format.toUpperCase() : '' }} · {{ details.doc.status }}{{ details.doc.status === 'ready' ? ' · ' + details.doc.pageCount + ' pages' : '' }}
+                <div v-if="details.doc.error" class="help">{{ details.doc.error }}</div>
+                <div v-for="w in details.doc.warnings" :key="w" class="help">{{ w }}</div>
+                <div v-if="details.doc.skipped && details.doc.skipped.length" class="help">{{ details.doc.skipped.length }} entries skipped: {{ details.doc.skipped.slice(0, 5).map((x) => x.name + ' (' + x.reason + ')').join(', ') }}</div>
+                <div class="help">Page URL: <code>{{ docPageUrl(details.doc.id, 1) }}</code></div>
+              </template>
+              <span v-else>not indexed</span>
+            </td></tr>
+          </template>
         </tbody></table>
+        <p v-if="details.isDocument">
+          <button class="btn-primary" @click="indexDetails(false)">{{ details.doc ? 'Reindex' : 'Index document' }}</button>
+          <button v-if="details.doc" class="btn-cancel" @click="clearDocCache">Clear generated pages</button>
+          <button v-if="details.doc" class="btn-cancel" @click="downloadOriginal">Download original</button>
+        </p>
+        <div v-if="details.docThumbs && details.docThumbs.length" class="doc-pages">
+          <img v-for="(u, i) in details.docThumbs" :key="i" :src="u" :alt="'Page ' + (i + 1)">
+        </div>
         <button class="btn-cancel" @click="closeDetails">Close</button>
       </div>
     </div>
@@ -131,9 +151,9 @@
 
 <script>
 import { markRaw } from 'vue';
-import { cloudApi, gatewayUrl, backendUrl } from '@/cloud/api';
+import { cloudApi, gatewayUrl, backendUrl, documentPageUrl, documentPagePreview } from '@/cloud/api';
 import { naturalCompare } from '@/collection/detect';
-import { objectPathFromGatewayUrl } from '@/collection/migrate';
+import { objectPathFromGatewayUrl, documentIdFromUrl } from '@/collection/migrate';
 import { UploadQueue, remoteIndex, STATUS } from '@/cloud/uploader';
 import { ThumbLoader } from '@/cloud/thumbs';
 import { runTransfer, planTransfer, keepBothPath } from '@/cloud/transfer';
@@ -145,6 +165,7 @@ const ROOT = 'manga/';
 const ROW_H = 200;
 const COL_W = 140;
 const IMAGE_RE = /\.(jpe?g|png|gif|webp|avif|bmp)$/i;
+const DOC_RE = /\.(zip|cbz|rar|cbr|7z|cb7|pdf)$/i;
 
 export default {
   name: 'StorageBrowser',
@@ -192,7 +213,8 @@ export default {
     references() {
       const map = new Map();
       const add = (url, label) => {
-        const p = objectPathFromGatewayUrl(backendUrl, url);
+        const doc = documentIdFromUrl(backendUrl, url);
+        const p = doc ? `doc:${doc.id}` : objectPathFromGatewayUrl(backendUrl, url);
         if (!p) return;
         if (!map.has(p)) map.set(p, []);
         map.get(p).push(label);
@@ -238,6 +260,7 @@ export default {
     visibleFiles(list) {
       this.loader.retain(list.map((f) => this.thumbKey(f)));
       for (const f of list) {
+        if (DOC_RE.test(f.path)) continue; // documents show a type badge; pages are previewed on demand
         const key = this.thumbKey(f);
         if (this.thumbs[key]) continue;
         const epoch = this.epoch;
@@ -388,10 +411,31 @@ export default {
       await navigator.clipboard.writeText(paths.map((p) => (kind === 'url' ? gatewayUrl(p) : p.slice(ROOT.length))).join('\n'));
       this.$message.success('Copied');
     },
+    isDoc(p) {
+      return DOC_RE.test(p);
+    },
+    docType(p) {
+      const m = DOC_RE.exec(p);
+      return m ? m[1].toUpperCase() : '';
+    },
+    docPageUrl(id, n) {
+      return documentPageUrl(id, n);
+    },
     async inspect(file) {
       this.closeDetails();
-      const details = { file, full: null, aliases: [], refs: this.refsFor(file.path) };
+      const isDocument = DOC_RE.test(file.path);
+      const details = { file, full: null, aliases: [], refs: this.refsFor(file.path), isDocument, doc: null, docThumbs: [] };
       this.details = details;
+      if (isDocument) {
+        const found = await cloudApi.documents({ path: file.path }).catch(() => ({ documents: [] }));
+        if (this.details !== details) return;
+        details.doc = found.documents[0] || null;
+        if (details.doc) {
+          details.refs = [...new Set([...details.refs, ...(this.references.get(`doc:${details.doc.id}`) || [])])];
+          this.loadDocPreviews(details);
+        }
+        return;
+      }
       const [{ urls }, info] = await Promise.all([cloudApi.sign([file.path]), cloudApi.aliases(file.path).catch(() => ({ aliases: [] }))]);
       if (this.details !== details) return;
       details.aliases = info.aliases;
@@ -400,7 +444,45 @@ export default {
       const blob = await (await fetch(urls[file.path])).blob();
       if (this.details === details) details.full = URL.createObjectURL(blob);
     },
+    // First pages only, one at a time; stops when the dialog closes.
+    async loadDocPreviews(details) {
+      if (!details.doc || details.doc.status !== 'ready') return;
+      for (let n = 1; n <= Math.min(6, details.doc.pageCount); n++) {
+        if (this.details !== details) return;
+        try {
+          const url = URL.createObjectURL(await documentPagePreview(details.doc.id, n));
+          if (this.details !== details) return URL.revokeObjectURL(url);
+          details.docThumbs.push(url);
+        } catch (e) {
+          return;
+        }
+      }
+    },
+    async indexDetails() {
+      const d = this.details;
+      try {
+        d.doc = d.doc ? await cloudApi.reindexDocument(d.doc.id) : await cloudApi.indexDocument(d.file.path);
+        this.$message.success(`${d.doc.pageCount} pages indexed`);
+        this.loadDocPreviews(d);
+      } catch (e) {
+        if (e.status === 409 && d.doc && (await this.$confirm({ title: 'Fewer pages', content: e.message + '. Reindex anyway? Published URLs for the missing pages will stop working.', positiveText: 'Reindex', type: 'warning' }))) {
+          d.doc = await cloudApi.reindexDocument(d.doc.id, { allowFewerPages: true });
+        } else this.$message.error(e.message);
+      }
+    },
+    async clearDocCache() {
+      const r = await cloudApi.clearDocumentCache(this.details.doc.id);
+      this.$message.success(`Generated pages cleared (${r.removed} stored)`);
+    },
+    async downloadOriginal() {
+      const { url } = await cloudApi.originalDocument(this.details.doc.id);
+      const a = document.createElement('a');
+      a.href = url;
+      a.rel = 'noopener';
+      a.click();
+    },
     closeDetails() {
+      if (this.details && this.details.docThumbs) this.details.docThumbs.forEach((u) => URL.revokeObjectURL(u));
       if (this.details && this.details.full) URL.revokeObjectURL(this.details.full);
       this.details = null;
     },
@@ -550,7 +632,7 @@ export default {
       e.target.value = '';
       const items = picked
         .map((f) => ({ path: this.prefix + (isFolder ? f.webkitRelativePath : f.name), file: f, size: f.size }))
-        .filter((i) => !i.path.split('/').some((seg) => seg.startsWith('.') || /^(thumbs\.db|desktop\.ini)$/i.test(seg)) && IMAGE_RE.test(i.path));
+        .filter((i) => !i.path.split('/').some((seg) => seg.startsWith('.') || /^(thumbs\.db|desktop\.ini)$/i.test(seg)) && (IMAGE_RE.test(i.path) || DOC_RE.test(i.path)));
       const ignored = picked.length - items.length;
       const index = remoteIndex((prefix, opts) => cloudApi.list(prefix, opts));
       const queue = new UploadQueue({
@@ -648,4 +730,7 @@ figcaption { font-size: 11px; word-break: break-all; }
 .panel.wide { max-width: 1000px; }
 .full { max-width: 100%; max-height: 60vh; display: block; margin: 0 auto 8px; }
 .field.inline { display: flex; gap: 8px; margin: 8px 0; }
+.doc-pages { display: flex; gap: 6px; overflow-x: auto; }
+.doc-pages img { height: 140px; }
+.ph.doc { display: flex; align-items: center; justify-content: center; font-weight: 700; letter-spacing: .05em; }
 </style>
