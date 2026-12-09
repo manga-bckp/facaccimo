@@ -1,5 +1,5 @@
-import { gatewayUrl } from './migrate';
-import { chapterKey } from './detect';
+import { gatewayUrl } from './migrate.js';
+import { chapterKey } from './detect.js';
 
 export const CHAPTER_POLICIES = ['skip', 'replace', 'append', 'group'];
 

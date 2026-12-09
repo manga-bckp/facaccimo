@@ -11,7 +11,10 @@
     "test:watch": "vue-cli-service test:unit --watch",
     "start": "vue-cli-service build --mode desktop --dest desktop-wrapper/dist && cd desktop-wrapper && npm run start",
     "test:server": "npm --prefix server test",
-    "deploy:hosting": "npm run build && npx firebase-tools deploy --only hosting --project facaccimo-and-imgs"
+    "deploy:hosting": "npm run build && npx firebase-tools deploy --only hosting --project facaccimo-and-imgs",
+    "migrate": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tools/facaccimo-cli.mjs",
+    "test:cli": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test tools/test/cli.test.mjs",
+    "bench": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tools/bench.mjs"
   },
   "dependencies": {
     "@isomorphic-git/lightning-fs": "^4.6.0",
@@ -87,7 +90,8 @@
     ],
     "testPathIgnorePatterns": [
       "/node_modules/",
-      "<rootDir>/server/"
+      "<rootDir>/server/",
+      "/tools/"
     ]
   },
   "engines": {

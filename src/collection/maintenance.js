@@ -1,4 +1,4 @@
-import { objectPathFromGatewayUrl } from './migrate';
+import { objectPathFromGatewayUrl } from './migrate.js';
 
 // Default list prices (USD) for us-east1 Standard storage and Cloud Run egress.
 // They are estimates: check the current Google Cloud pricing pages.

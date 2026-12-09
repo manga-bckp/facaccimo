@@ -1,5 +1,5 @@
 import { Unzip, UnzipInflate } from 'fflate';
-import { IMAGE_EXTENSIONS, extensionOf, exclusionReason, naturalCompare } from './detect';
+import { IMAGE_EXTENSIONS, extensionOf, exclusionReason, naturalCompare } from './detect.js';
 
 export const ARCHIVE_LIMITS = {
   maxEntries: 5000,
