@@ -236,3 +236,42 @@ test('empty folders persist as hidden markers and search is paginated without ga
   } while (token);
   assert.deepStrictEqual([...folders], ['manga/S60/']);
 });
+
+test('a new object at a moved-away path never changes what the old URL shows', async (t) => {
+  const { server, bucket, img, move, api } = await start();
+  t.after(() => server.close());
+  const text = async (p) => Buffer.from(await (await img(p)).arrayBuffer()).toString().slice(4).replace(/\.+$/, '');
+  bucket.put('manga/A/01.jpg', JPEG('original'));
+  assert.strictEqual((await move('manga/A/01.jpg', 'manga/B/01.jpg')).status, 200);
+
+  // Uploading or copying something else to the old path is refused.
+  const up = await api('/api/uploads', 'POST', { path: 'manga/A/01.jpg', size: 10, contentType: 'image/jpeg' });
+  assert.strictEqual(up.status, 409);
+  bucket.put('manga/C/other.jpg', JPEG('different'));
+  assert.strictEqual((await api('/api/objects/copy', 'POST', { from: 'manga/C/other.jpg', to: 'manga/A/01.jpg' })).status, 409);
+  assert.strictEqual((await move('manga/C/other.jpg', 'manga/A/01.jpg')).status, 409);
+
+  // Even if bytes appear there by another route (e.g. a direct bucket upload),
+  // the published URL keeps showing the moved image.
+  bucket.put('manga/A/01.jpg', JPEG('intruder'));
+  assert.strictEqual(await text('manga/A/01.jpg'), 'original');
+  bucket.objects.delete('manga/A/01.jpg');
+
+  // Explicit reclaim is the deliberate replacement: old URLs then show the new content.
+  assert.strictEqual((await move('manga/C/other.jpg', 'manga/A/01.jpg', { reclaim: true })).status, 200);
+  assert.strictEqual(await text('manga/A/01.jpg'), 'different');
+  assert.strictEqual(await text('manga/B/01.jpg'), 'original');
+});
+
+test('moving back, concurrent moves and repeated recovery keep one consistent target', async (t) => {
+  const { server, bucket, store, img, move } = await start();
+  t.after(() => server.close());
+  bucket.put('manga/X/1.jpg', JPEG('x'));
+  assert.strictEqual((await move('manga/X/1.jpg', 'manga/Y/1.jpg')).status, 200);
+  assert.strictEqual((await move('manga/Y/1.jpg', 'manga/X/1.jpg')).status, 200); // back: no reclaim needed
+  assert.strictEqual(store.map.size, 1); // only Y -> X
+  const results = await Promise.all([move('manga/X/1.jpg', 'manga/Z/1.jpg'), move('manga/X/1.jpg', 'manga/Z/1.jpg'), move('manga/X/1.jpg', 'manga/Z/1.jpg')]);
+  assert.ok(results.every((r) => r.status === 200 || r.status === 409 || r.status === 404), results.map((r) => r.status).join());
+  for (const p of ['manga/X/1.jpg', 'manga/Y/1.jpg', 'manga/Z/1.jpg']) assert.strictEqual((await img(p)).status, 200, p);
+  assert.strictEqual([...bucket.objects.keys()].filter((k) => k.endsWith('1.jpg')).length, 1);
+});

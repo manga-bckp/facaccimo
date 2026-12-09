@@ -144,17 +144,15 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
     }
   }
 
-  // Returns the stored object for a path, following a move alias when the
-  // original object no longer exists.
+  // Returns the stored object a path refers to. A moved-away path keeps
+  // referring to the moved object, even if a new object is later stored at the
+  // old path: published URLs never silently change what they show.
   async function resolveObject(path) {
-    try {
+    const target = aliases ? await aliases.resolve(path) : null;
+    if (!target) {
       const [meta] = await bucket.file(path).getMetadata();
       return { path, meta };
-    } catch (e) {
-      if (!isCode(e, 404) || !aliases) throw e;
     }
-    const target = await aliases.resolve(path);
-    if (!target) throw new HttpError(404, 'Not found');
     try {
       const [meta] = await bucket.file(target).getMetadata();
       return { path: target, meta };
@@ -268,6 +266,18 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
     send(res, 200, { urls, expiresAt: new Date(expires).toISOString() }, headers);
   }
 
+  // A path that published URLs still use for a moved object is reserved. Storing
+  // something new there requires `reclaim`, which deliberately repoints those
+  // URLs to the new content. Moving the object back to its old path is allowed.
+  async function checkReserved(path, { reclaim = false, movingFrom = null } = {}) {
+    if (!aliases) return;
+    const target = await aliases.store.get(path);
+    if (!target || target === movingFrom) return;
+    if (!reclaim) throw new HttpError(409, 'This path is reserved: published URLs for it show an image that was moved to ' + target, { reserved: target });
+    await aliases.store.remove([path]);
+    aliases.invalidate([path]);
+  }
+
   // Copies, or moves by copy-verify-alias-delete. Every step is idempotent, so
   // an interrupted move is finished by sending the same request again: a
   // destination with the source's bytes counts as done, and the source is only
@@ -276,6 +286,7 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
     const from = imagePath(body.from);
     const to = imagePath(body.to);
     if (from === to) throw new HttpError(400, 'Source and destination are the same');
+    await checkReserved(to, { reclaim: body.reclaim === true, movingFrom: move ? from : null });
     const src = bucket.file(from);
     const dest = bucket.file(to);
     let srcMeta = null;
@@ -377,6 +388,7 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
       if (b.sha256 && !/^[a-f0-9]{64}$/.test(b.sha256)) throw new HttpError(400, 'Invalid sha256');
       const origin = req.headers.origin;
       if (!origin || !config.appOrigins.includes(origin)) throw new HttpError(403, 'Origin not allowed');
+      await checkReserved(path, { reclaim: b.reclaim === true });
       const options = {
         origin,
         metadata: {

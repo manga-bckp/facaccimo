@@ -1,5 +1,6 @@
 # Changelog
 
+12.09.2026 — Reserve moved-away paths so a new object stored there can never change what published URLs show; reclaim is explicit (server/src/app.js, server/test/aliases.test.js)
 12.09.2026 — Reorder infrastructure setup (Firestore API, secrets and IAM before deploy, rules deploy, owner UID bootstrap, idempotent commands), add CLI guide, acceptance test and requirement audit (docs/INFRASTRUCTURE.md, docs/CLI.md, docs/ACCEPTANCE.md, docs/PROGRESS.md, docs/UPSTREAM_AUDIT.md)
 12.09.2026 — Authorize owners by Firebase UID only and drop e-mail authorization (server/src/app.js, server/src/config.js, server/src/index.js, server/test/app.test.js, server/.env.example)
 12.09.2026 — Block private addresses after DNS resolution, cap upstream response size and forward credentials only to hosts that need them in the local proxy (dev-cors-proxy.js)
