@@ -26,6 +26,8 @@ function loadConfig(env = process.env) {
     appOrigins: list(env.APP_ORIGINS),
     gatewayOrigins: list(env.GATEWAY_ORIGINS || 'https://cubari.moe'),
     maxUploadBytes: int(env.MAX_UPLOAD_BYTES, 50 * 1024 * 1024),
+    maxDocumentBytes: int(env.MAX_DOCUMENT_MB, 2048) * 1024 * 1024,
+    pageCachePrefix: 'facaccimo-cache/',
     imageCacheSeconds: int(env.IMAGE_CACHE_SECONDS, 3600),
     authFailuresPerMinute: int(env.AUTH_FAILURES_PER_MINUTE, 30),
     signedUrls: env.SIGNED_URLS === '1',

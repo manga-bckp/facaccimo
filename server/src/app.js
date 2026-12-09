@@ -11,6 +11,7 @@ const {
   safeObjectPath,
   FailureLimiter,
 } = require('./security');
+const { documentTypeForName, sniffDocument, DOCUMENT_TYPES } = require('./documents/formats');
 
 const MAX_JSON_BYTES = 1024 * 1024;
 const MAX_SIGN_BATCH = 200;
@@ -102,7 +103,7 @@ function readHead(file, bytes) {
   });
 }
 
-function createApp({ config, bucket, verifyIdToken, services = {}, aliases = null, log = console }) {
+function createApp({ config, bucket, verifyIdToken, services = {}, aliases = null, documents = null, log = console }) {
   const limiter = new FailureLimiter(config.authFailuresPerMinute);
   const apiMethods = 'GET, POST, PUT, DELETE, OPTIONS';
 
@@ -236,6 +237,44 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
     });
   }
 
+  function sendPage(req, res, pageOut, headers) {
+    const cacheHeaders = {
+      ...headers,
+      ETag: pageOut.etag,
+      'Cache-Control': `private, max-age=${config.imageCacheSeconds}`,
+      Vary: headers.Vary ? 'Origin, Authorization' : 'Authorization',
+      'X-Content-Type-Options': 'nosniff',
+    };
+    if (req.headers['if-none-match'] === pageOut.etag) {
+      res.writeHead(304, cacheHeaders);
+      return res.end();
+    }
+    res.writeHead(200, { ...cacheHeaders, 'Content-Type': pageOut.contentType, 'Content-Length': String(pageOut.bytes.length), 'Content-Security-Policy': "default-src 'none'" });
+    res.end(req.method === 'HEAD' ? undefined : pageOut.bytes);
+  }
+
+  // Reader endpoint for document pages: /doc/{documentId}/{page}. The key is
+  // checked before anything is read, decompressed or rendered, and before a
+  // conditional request is answered.
+  async function documentGateway(req, res, rest) {
+    const headers = gatewayHeaders(req);
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, headers);
+      return res.end();
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'Method not allowed');
+    requireImageKey(req);
+    const m = /^([A-Za-z0-9_-]{16})\/(\d{1,6})(?:\.[a-z]{3,4})?$/.exec(rest);
+    if (!m || !documents) throw new HttpError(404, 'Not found');
+    let out;
+    try {
+      out = await documents.page(m[1], Number(m[2]));
+    } catch (e) {
+      throw docError(e);
+    }
+    sendPage(req, res, out, headers);
+  }
+
   // Resolves gateway paths to short-lived signed GCS URLs, so readers can load
   // images directly from storage without routing every byte through Cloud Run.
   async function signBatch(req, res) {
@@ -329,9 +368,12 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
       if (!aliases) throw new HttpError(503, 'Moving needs the alias store (FIRESTORE_ENABLED=1); copy instead');
       await aliases.store.recordMove([{ from, to }]);
       aliases.invalidate([from, to, ...(await aliases.store.listTargeting(to))]);
+      if (documents) await documents.onMove(from, to, destMeta);
       await src.delete({ ifGenerationMatch: srcMeta.generation }).catch((e) => {
         if (!isCode(e, 404) && !isCode(e, 412)) throw e;
       });
+    } else if (documents && DOCUMENT_TYPES.has(srcMeta.contentType)) {
+      // A copy is a new asset: it gets its own document ID when indexed.
     }
     return { from, to, file: publicFile({ name: to, metadata: destMeta }) };
   }
@@ -378,11 +420,13 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
     ['POST', '/api/uploads', async ({ req, claims, body }) => {
       const b = await body();
       const path = imagePath(b.path);
-      const expected = typeForName(path);
-      if (!expected) throw new HttpError(415, 'Unsupported image file extension');
-      if (b.contentType && b.contentType !== expected) throw new HttpError(415, 'Content type does not match the file extension');
+      const isDocument = !typeForName(path) && !!documentTypeForName(path);
+      const expected = typeForName(path) || documentTypeForName(path);
+      if (!expected) throw new HttpError(415, 'Unsupported file extension (images, ZIP, CBZ, RAR, CBR, 7Z, CB7 and PDF are accepted)');
+      if (b.contentType && b.contentType !== expected && !isDocument) throw new HttpError(415, 'Content type does not match the file extension');
       const size = Number(b.size);
-      if (!Number.isInteger(size) || size <= 0 || size > config.maxUploadBytes) {
+      const maxBytes = isDocument ? config.maxDocumentBytes : config.maxUploadBytes;
+      if (!Number.isInteger(size) || size <= 0 || size > maxBytes) {
         throw new HttpError(413, 'File size is missing or exceeds the limit');
       }
       if (b.sha256 && !/^[a-f0-9]{64}$/.test(b.sha256)) throw new HttpError(400, 'Invalid sha256');
@@ -410,11 +454,13 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
       const file = bucket.file(objectPath(b.path));
       const [meta] = await file.getMetadata();
       const declared = meta.metadata && meta.metadata.size;
-      const sniffed = sniffImageType(await readHead(file, 16));
+      const head = await readHead(file, 16);
+      const isDocument = DOCUMENT_TYPES.has(meta.contentType);
+      const sniffed = isDocument ? (sniffDocument(head) || {}).mime : sniffImageType(head);
       const bad =
-        !IMAGE_TYPES.has(meta.contentType) ||
+        !(IMAGE_TYPES.has(meta.contentType) || isDocument) ||
         sniffed !== meta.contentType ||
-        Number(meta.size) > config.maxUploadBytes ||
+        Number(meta.size) > (isDocument ? config.maxDocumentBytes : config.maxUploadBytes) ||
         (declared && Number(declared) !== Number(meta.size)) ||
         (b.md5 && meta.md5Hash && b.md5 !== meta.md5Hash);
       if (bad) {
@@ -422,7 +468,7 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
         await file.delete({ ifGenerationMatch: meta.generation }).catch((e) => {
           if (!isCode(e, 412) && !isCode(e, 404)) throw e;
         });
-        throw new HttpError(422, 'Uploaded file is not a valid image matching the authorized upload and was removed');
+        throw new HttpError(422, 'Uploaded file is not a valid image or document matching the authorized upload and was removed');
       }
       return publicFile({ name: file.name, metadata: meta });
     }],
@@ -515,13 +561,69 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
         const earlier = await aliases.store.listTargeting(path);
         if (earlier.length) throw new HttpError(409, `Published URLs still reach this image through ${earlier.length} earlier path(s)`, { aliased: earlier.length });
       }
+      const docs = documents ? await documents.documentsAt(path) : [];
+      if (docs.length && url.searchParams.get('force') !== '1') {
+        throw new HttpError(409, 'Published page URLs use this document (' + docs.map((d) => d.id).join(', ') + ')', { aliased: docs.length });
+      }
       const generation = url.searchParams.get('generation');
       await bucket.file(path).delete(generation ? { ifGenerationMatch: generation } : {});
+      if (docs.length) await documents.markDeleted(path);
       return { deleted: path };
     }],
   ];
 
+  const docError = (e) => {
+    if (e && e.status && !(e instanceof HttpError)) return new HttpError(e.status, e.message);
+    return e;
+  };
+  const withDocs = (fn) => async (ctx) => {
+    if (!documents) throw new HttpError(503, 'Document hosting needs Firestore (FIRESTORE_ENABLED=1)');
+    try {
+      return await fn(ctx);
+    } catch (e) {
+      throw docError(e);
+    }
+  };
+  const documentRoutes = [
+    // Indexes the archive or PDF stored at `path` and returns its stable ID and pages.
+    ['POST', '/api/documents', withDocs(async ({ body, claims }) => {
+      const b = await body();
+      const path = imagePath(b.path);
+      if (!documentTypeForName(path)) throw new HttpError(415, 'Not an archive or PDF');
+      return documents.index(path, { render: b.render, uploadedBy: claims.uid });
+    })],
+    ['GET', '/api/documents', withDocs(async ({ url }) => {
+      const path = url.searchParams.get('path');
+      if (path) return { documents: (await documents.documentsAt(objectPath(path))).map((r) => documents.publicRecord(r)) };
+      const prefix = objectPath(url.searchParams.get('prefix') || config.imagePrefix);
+      return { documents: (await documents.store.list(prefix)).map((r) => documents.publicRecord(r)) };
+    })],
+    ['GET', /^\/api\/documents\/([A-Za-z0-9_-]{16})$/, withDocs(async ({ url }) => {
+      const id = url.pathname.split('/')[3];
+      const r = await documents.record(id, true);
+      return documents.publicRecord(r, r.manifest);
+    })],
+    ['POST', /^\/api\/documents\/([A-Za-z0-9_-]{16})\/reindex$/, withDocs(async ({ url, body }) => {
+      const b = await body();
+      const r = await documents.record(url.pathname.split('/')[3], true);
+      return documents.index(r.path, { render: { ...(b.render || r.render), allowFewerPages: b.allowFewerPages === true } });
+    })],
+    ['DELETE', /^\/api\/documents\/([A-Za-z0-9_-]{16})\/cache$/, withDocs(async ({ url }) => documents.clearCache(url.pathname.split('/')[3]))],
+    ['GET', /^\/api\/documents\/([A-Za-z0-9_-]{16})\/original$/, withDocs(async ({ url }) => {
+      const r = await documents.record(url.pathname.split('/')[3]);
+      const expires = Date.now() + config.signedUrlSeconds * 1000;
+      const [signed] = await bucket.file(r.path).getSignedUrl({ version: 'v4', action: 'read', expires, responseDisposition: `attachment; filename*=UTF-8''${encodeURIComponent(r.name)}` });
+      return { url: signed, expiresAt: new Date(expires).toISOString() };
+    })],
+    ['GET', /^\/api\/documents\/([A-Za-z0-9_-]{16})\/pages\/(\d{1,6})$/, withDocs(async ({ url, req }) => {
+      const [, , , id, , n] = url.pathname.split('/');
+      return { binary: await documents.page(id, Number(n)), req };
+    })],
+    ['GET', '/api/documents/stats', withDocs(async () => documents.stats)],
+  ].filter(([m]) => typeof m === 'string');
+
   const routes = [
+    ...documentRoutes,
     ...storageRoutes,
     ...((services.github && services.github.routes) || []),
     ...((services.settings && services.settings.routes) || []),
@@ -543,6 +645,7 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
     if (!route) throw new HttpError(404, 'Not found');
     const claims = await requireOwner(req);
     const result = await route[2]({ req, res, url, claims, body: () => readJson(req) });
+    if (result && result.binary) return sendPage(req, res, result.binary, headers);
     send(res, 200, result, headers);
   }
 
@@ -583,11 +686,13 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
       if (url.pathname === '/healthz') return send(res, 200, { ok: true });
       if (url.pathname === '/img-sign') return await signBatch(req, res);
       if (url.pathname.startsWith('/img/')) return await gateway(req, res, url.pathname.slice(5));
+      if (url.pathname.startsWith('/doc/')) return await documentGateway(req, res, url.pathname.slice(5));
       if (url.pathname.startsWith('/api/')) return await api(req, res, url);
       if (url.pathname.startsWith('/git/')) return await git(req, res, url);
       throw new HttpError(404, 'Not found');
     } catch (e) {
       if (res.headersSent) return res.destroy();
+      let extraHeadersRetry = {};
       let status = Number.isInteger(e && e.status) ? e.status : null;
       let message = status ? e.message : 'Internal error';
       if (!status && isCode(e, 412)) [status, message] = [409, 'Object already exists or changed'];
@@ -596,11 +701,12 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
         status = 500;
         log.error('request failed', req.method, url.pathname, e && e.message);
       }
-      const area = url.pathname.startsWith('/img') ? gatewayHeaders(req) : corsHeaders(req.headers.origin, config.appOrigins, apiMethods);
+      if (status === 503) extraHeadersRetry = { 'Retry-After': '5' };
+      const area = url.pathname.startsWith('/img') || url.pathname.startsWith('/doc/') ? gatewayHeaders(req) : corsHeaders(req.headers.origin, config.appOrigins, apiMethods);
       const extraHeaders = e instanceof HttpError && e.extra && e.extra['WWW-Authenticate'] ? e.extra : {};
       const body = { error: message };
       if (status === 409 && e.extra && e.extra.version !== undefined) body.version = e.extra.version;
-      send(res, status, body, { ...area, ...extraHeaders });
+      send(res, status, body, { ...area, ...extraHeaders, ...extraHeadersRetry });
     }
   };
 }

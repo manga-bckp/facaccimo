@@ -14,6 +14,11 @@
   "dependencies": {
     "@google-cloud/secret-manager": "^8.1.0",
     "@google-cloud/storage": "^9.0.0",
-    "firebase-admin": "^14.6.0"
+    "@napi-rs/canvas": "^1.2.1",
+    "7z-wasm": "^1.2.0",
+    "firebase-admin": "^14.6.0",
+    "node-unrar-js": "^2.0.2",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438"
   }
 }
