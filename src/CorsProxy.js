@@ -1,6 +1,6 @@
 export default class CorsProxy {
 
-    static URL = 'https://cors-proxy-rgzs.onrender.com';
+    static URL = 'https://cors.stirante.com';
     static DEV_URL = 'http://localhost:3000';
 
     static get(url, headers) {
@@ -21,10 +21,7 @@ export default class CorsProxy {
         if (window.isElectron) {
             return undefined;
         }
-        if (
-            process.env.NODE_ENV === 'development' ||
-            window.location.hostname === 'localhost'
-        ) {
+        if (process.env.NODE_ENV === 'development') {
             return CorsProxy.DEV_URL;
         }
         return CorsProxy.URL;
