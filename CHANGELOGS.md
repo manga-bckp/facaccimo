@@ -1,5 +1,7 @@
 # Changelog
 
+12.09.2026 — Document native archive and PDF hosting: URLs, records, engines, limits, caching and sizing (docs/DOCUMENTS.md)
+12.09.2026 — Restrict the CI workflow token to read-only contents (.github/workflows/ci.yml)
 12.09.2026 — Add native document mode to the CLI: archives and PDFs uploaded intact, indexed with the backend indexer and published as document pages (tools/facaccimo-cli.mjs, tools/firestoreRest.mjs, tools/test/cli.test.mjs, server/src/documents/service.js, docs/CLI.md)
 12.09.2026 — Load archive and PDF pages in the Cubari userscript, bound parallel downloads with retries, keep more pages for webtoon mode and never let chapter downloads fall back to Cubari's public proxy (integrations/cubari-userscript/, tests/unit/integrations/)
 12.09.2026 — Add Discord per-event notification preferences, test message, webhook replace/remove in cloud mode and duplicate prevention for repeated publishes (server/src/discord.js, server/test/services.test.js, src/cloud/discordEvents.js, src/components/DiscordSettings.vue, src/pages/CloudConnect.vue, src/DiscordWebhook.js, src/App.vue, tests/unit/cloud/discordEvents.spec.js)
