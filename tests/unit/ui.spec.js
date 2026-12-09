@@ -16,11 +16,8 @@ jest.mock('naive-ui', () => {
 import { createDiscreteApi } from 'naive-ui';
 import { prompt, promptPair, confirmAction, linkDialog } from '@/ui';
 
-const { message: mockMessage, dialog } = createDiscreteApi();
+const { dialog } = createDiscreteApi();
 const mockDialogInfo = dialog.info;
-const mockDialogError = dialog.error;
-const mockDialogWarning = dialog.warning;
-const mockDialogSuccess = dialog.success;
 
 describe('ui', () => {
   beforeEach(() => {

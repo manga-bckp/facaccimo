@@ -5,7 +5,7 @@ describe('CorsProxy', () => {
 
   afterEach(() => {
     global.fetch = originalFetch;
-    try { window.localStorage.removeItem('corsProxyUrl'); } catch (e) {}
+    try { window.localStorage.removeItem('corsProxyUrl'); } catch (e) { /* storage unavailable */ }
   });
 
   it('getProxyUrl defaults to localhost', () => {

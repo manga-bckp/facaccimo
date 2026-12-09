@@ -8,7 +8,8 @@
     "lint": "vue-cli-service lint",
     "proxy": "node dev-cors-proxy.js",
     "test": "vue-cli-service test:unit",
-    "test:watch": "vue-cli-service test:unit --watch"
+    "test:watch": "vue-cli-service test:unit --watch",
+    "start": "vue-cli-service build --dest desktop-wrapper/dist && cd desktop-wrapper && npm run start"
   },
   "dependencies": {
     "@isomorphic-git/lightning-fs": "^4.6.0",
@@ -45,11 +46,25 @@
     "parserOptions": {
       "parser": "@babel/eslint-parser"
     },
-    "rules": {}
+    "rules": {},
+    "overrides": [
+      {
+        "files": [
+          "tests/**/*.js"
+        ],
+        "env": {
+          "jest": true
+        }
+      }
+    ]
   },
   "jest": {
     "testEnvironment": "jsdom",
-    "moduleFileExtensions": ["js", "json", "vue"],
+    "moduleFileExtensions": [
+      "js",
+      "json",
+      "vue"
+    ],
     "transform": {
       "^.+\\.vue$": "@vue/vue3-jest",
       "^.+\\.js$": "babel-jest"
@@ -57,9 +72,14 @@
     "moduleNameMapper": {
       "^@/(.*)$": "<rootDir>/src/$1"
     },
-    "setupFiles": ["<rootDir>/tests/unit/setup.js"],
+    "setupFiles": [
+      "<rootDir>/tests/unit/setup.js"
+    ],
     "clearMocks": true,
-    "collectCoverageFrom": ["src/model/**/*.js", "src/*Utils.js"]
+    "collectCoverageFrom": [
+      "src/model/**/*.js",
+      "src/*Utils.js"
+    ]
   },
   "engines": {
     "node": ">=18"
