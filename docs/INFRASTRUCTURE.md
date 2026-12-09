@@ -1,0 +1,160 @@
+# Infrastructure setup
+
+Everything runs in the existing project `facaccimo-and-imgs`:
+
+| Piece | Service | Notes |
+| --- | --- | --- |
+| Frontend | Firebase Hosting | Static build from `dist/`. Contains no credentials. |
+| Management sign-in | Firebase Authentication (Google) | The backend checks every request against an allowlist. |
+| Images | Private Cloud Storage bucket | Public access prevention is enforced and access is uniform bucket-level. |
+| Backend | Cloud Run service `facaccimo-backend` (`server/`) | Runs the management API and the read-only image gateway. Scales to zero. |
+| Image key | Secret Manager `FACACCIMO_IMAGE_ACCESS_KEY` | Mounted into Cloud Run as an env var. Never sent to the browser. |
+
+Run the commands below in Google Cloud Shell. **Inspect** commands only read state. **Modify** commands change it, so read each one before running it.
+
+```bash
+PROJECT=facaccimo-and-imgs
+REGION=us-central1            # pick the region closest to you; keep bucket and service together
+BUCKET=facaccimo-and-imgs-manga   # replace with your existing bucket if you have one
+SA=facaccimo-backend@$PROJECT.iam.gserviceaccount.com
+gcloud config set project $PROJECT
+```
+
+## 1. Inspect what exists (read-only)
+
+```bash
+gcloud projects describe $PROJECT
+gcloud billing projects describe $PROJECT
+gcloud services list --enabled
+gcloud storage buckets list --format="table(name,location,public_access_prevention,uniform_bucket_level_access)"
+gcloud secrets describe FACACCIMO_IMAGE_ACCESS_KEY
+gcloud secrets versions list FACACCIMO_IMAGE_ACCESS_KEY
+gcloud run services list
+gcloud iam service-accounts list
+firebase hosting:sites:list --project $PROJECT
+```
+
+If a bucket for images already exists, set `BUCKET` to it and skip the creation step in section 3. Run the settings and IAM steps anyway.
+
+## 2. Enable required APIs (modify)
+
+These APIs have no standing cost by themselves:
+
+```bash
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com \
+  secretmanager.googleapis.com storage.googleapis.com iamcredentials.googleapis.com \
+  identitytoolkit.googleapis.com firebasehosting.googleapis.com
+```
+
+## 3. Private bucket (modify)
+
+```bash
+gcloud storage buckets create gs://$BUCKET --location=$REGION \
+  --uniform-bucket-level-access --public-access-prevention   # skip if it exists
+gcloud storage buckets update gs://$BUCKET --uniform-bucket-level-access --public-access-prevention
+gcloud storage buckets update gs://$BUCKET --cors-file=server/bucket-cors.json
+```
+
+`server/bucket-cors.json` lets the Facaccimo origins send resumable uploads directly to Cloud Storage. Downloads go through the gateway, never straight from the bucket.
+
+Optional: clean up incomplete multipart uploads after 7 days. Resumable uploads expire on their own after 7 days.
+
+```bash
+cat > /tmp/lifecycle.json <<'EOF'
+{"rule":[{"action":{"type":"AbortIncompleteMultipartUpload"},"condition":{"age":7}}]}
+EOF
+gcloud storage buckets update gs://$BUCKET --lifecycle-file=/tmp/lifecycle.json
+```
+
+## 4. Service account with least privilege (modify)
+
+```bash
+gcloud iam service-accounts create facaccimo-backend --display-name="Facaccimo backend"
+gcloud storage buckets add-iam-policy-binding gs://$BUCKET \
+  --member=serviceAccount:$SA --role=roles/storage.objectUser
+gcloud secrets add-iam-policy-binding FACACCIMO_IMAGE_ACCESS_KEY \
+  --member=serviceAccount:$SA --role=roles/secretmanager.secretAccessor
+```
+
+These grants are scoped to the one bucket and the one secret, not to the whole project. The service account holds no key files. Cloud Run supplies its credentials.
+
+## 5. Firebase Authentication (console)
+
+1. In the Firebase console, go to **Authentication → Sign-in method**, enable **Google**, and leave the others disabled.
+2. Under **Authentication → Settings → Authorized domains**, keep `facaccimo-and-imgs.web.app` and `facaccimo-and-imgs.firebaseapp.com`. Add `localhost` for development only.
+3. Under **Project settings → Your apps**, register a Web app if none exists. Copy `apiKey` and `appId` into `.env.production.local` (from `.env.example`). These are public identifiers, not secrets.
+
+Anyone with a Google account can sign in. Signing in grants nothing, because the backend authorizes only `ADMIN_EMAILS` (which must be verified) or `ADMIN_UIDS`.
+
+## 6. Deploy the backend (modify)
+
+Run from the repository root:
+
+```bash
+gcloud run deploy facaccimo-backend --source=server --region=$REGION \
+  --service-account=$SA \
+  --allow-unauthenticated \
+  --min-instances=0 --max-instances=3 \
+  --cpu=1 --memory=512Mi --concurrency=80 --timeout=120 \
+  --cpu-throttling \
+  --set-secrets=IMAGE_ACCESS_KEY=FACACCIMO_IMAGE_ACCESS_KEY:latest \
+  --set-env-vars="^@^IMAGE_BUCKET=$BUCKET@FIREBASE_PROJECT_ID=$PROJECT@ADMIN_EMAILS=you@example.com@APP_ORIGINS=https://facaccimo-and-imgs.web.app,https://facaccimo-and-imgs.firebaseapp.com@GATEWAY_ORIGINS=https://cubari.moe"
+```
+
+- `--allow-unauthenticated` lets requests reach the container. The container then does its own authentication: Firebase ID tokens for `/api/*` and the image key for `/img/*`. Cubari and the extension can't present Google IAM credentials, so Cloud Run IAM can't do this job.
+- `--min-instances=0` and `--cpu-throttling` mean you are billed only while requests are in flight. Cloud Run shuts down idle instances on its own schedule, typically after about 15 minutes. That delay can't be configured, so there is no exact five-minute shutdown. The first request after scale-to-zero has a cold start of a few seconds.
+- `--max-instances=3` caps how far abuse or a runaway client can scale the service.
+
+Then check the deployment:
+
+```bash
+URL=$(gcloud run services describe facaccimo-backend --region=$REGION --format='value(status.url)')
+curl -s $URL/healthz                       # {"ok":true}
+curl -s -o /dev/null -w '%{http_code}\n' $URL/api/me   # 401
+curl -s -o /dev/null -w '%{http_code}\n' $URL/img/manga/none.jpg   # 401
+```
+
+Put `$URL` in `VUE_APP_BACKEND_URL` in `.env.production.local`.
+
+## 7. Deploy the frontend (modify)
+
+```bash
+npm ci && npm run build
+npx firebase-tools deploy --only hosting --project facaccimo-and-imgs
+```
+
+## Rotating the image key
+
+The gateway accepts both `IMAGE_ACCESS_KEY` and `IMAGE_ACCESS_KEY_PREVIOUS`, so clients can switch over without downtime:
+
+```bash
+OLD=$(gcloud secrets versions list FACACCIMO_IMAGE_ACCESS_KEY --filter=state=enabled --limit=1 --format='value(name)')
+openssl rand -base64 33 | tr -d '\n' | gcloud secrets versions add FACACCIMO_IMAGE_ACCESS_KEY --data-file=-
+gcloud run services update facaccimo-backend --region=$REGION \
+  --update-secrets=IMAGE_ACCESS_KEY=FACACCIMO_IMAGE_ACCESS_KEY:latest,IMAGE_ACCESS_KEY_PREVIOUS=FACACCIMO_IMAGE_ACCESS_KEY:$OLD
+# After updating the userscript and extension:
+gcloud run services update facaccimo-backend --region=$REGION --remove-secrets=IMAGE_ACCESS_KEY_PREVIOUS
+gcloud secrets versions disable $OLD --secret=FACACCIMO_IMAGE_ACCESS_KEY
+```
+
+Keys shorter than 16 characters are ignored. A running instance reads secrets once, at startup. The `update` command creates a new revision, which picks up the change.
+
+## Image gateway contract
+
+- `GET /img/<path under manga/>` with `Authorization: Bearer <image key>`.
+- A key in the query string is not accepted.
+- Only `image/jpeg`, `png`, `webp`, `avif` and `gif` objects are served. Every other content type returns 404.
+- Responses carry `ETag` and `Cache-Control: private, max-age=3600`.
+- 30 failed authentications per minute from one client triggers 429. The counter is per instance.
+- The image key is read-only. It is rejected by every `/api/*` route.
+
+## Costs
+
+None of this is guaranteed free. Charges depend on usage:
+
+- **Cloud Storage:** storage per GB-month, plus per-operation charges. The gateway makes one metadata read and one object read per image.
+- **Network egress:** every image served through Cloud Run counts as egress. This is usually the largest cost for a reader-heavy library.
+- **Cloud Run:** CPU and memory are billed only during requests, with a monthly free tier.
+- **Also billed:** Secret Manager access, Cloud Build and Artifact Registry for deployments, Firebase Hosting transfer, and Cloud Logging. The backend logs only errors.
+
+Set a budget alert under **Billing → Budgets & alerts**. A budget alert notifies you; it does not cap spending.
