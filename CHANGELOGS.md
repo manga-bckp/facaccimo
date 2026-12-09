@@ -1,5 +1,6 @@
 # Changelog
 
+12.09.2026 — Add document-hosting rollout order, extend the acceptance test to 40 items and update the requirement audit (docs/INFRASTRUCTURE.md, docs/ACCEPTANCE.md, docs/PROGRESS.md)
 12.09.2026 — Document native archive and PDF hosting: URLs, records, engines, limits, caching and sizing (docs/DOCUMENTS.md)
 12.09.2026 — Restrict the CI workflow token to read-only contents (.github/workflows/ci.yml)
 12.09.2026 — Add native document mode to the CLI: archives and PDFs uploaded intact, indexed with the backend indexer and published as document pages (tools/facaccimo-cli.mjs, tools/firestoreRest.mjs, tools/test/cli.test.mjs, server/src/documents/service.js, docs/CLI.md)

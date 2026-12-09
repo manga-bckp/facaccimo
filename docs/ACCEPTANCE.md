@@ -1,4 +1,4 @@
-# Live acceptance test (one small series)
+# Live acceptance test (one small series, 40 items)
 
 Run after deployment. Use a short series (1–3 chapters). Record pass/fail for each step.
 
@@ -27,3 +27,18 @@ Run after deployment. Use a short series (1–3 chapters). Record pass/fail for 
 23. Import chapter titles from MangaDex; pages and groups are unchanged.
 24. Publish with Discord configured: one notification arrives; a failed publish sends none.
 25. Maintenance page: costs shown in BRL against R$60, measured values labelled as measured.
+26. Upload one CBZ in native mode: it is stored intact (same size/MD5 as the local file) and indexed; page count matches.
+27. Open that chapter in Cubari with the userscript: every `/doc/` page loads; the same in the Android extension.
+28. Open a `/doc/<id>/1` URL without the key: 401. With the owner session but no key: 401.
+29. Upload a small PDF: the full-page JPEG page is byte-identical to the embedded image; other pages render.
+30. Storage browser: the document shows its type, status, page count and first-page previews; "Download original" returns the identical file.
+31. Move the document to another folder: pages still load and are not regenerated (same ETag).
+32. Replace the document with different content: pages answer 409 until reindexed; reindex with fewer pages asks for confirmation.
+33. Upload a fake `.pdf` (renamed image): refused by signature.
+34. Import a mixed series (image folders + one archive): review shows both, JSON contains both kinds of pages.
+35. CLI `upload --mode native --dry-run` lists the document; a real run indexes it once; a second run indexes nothing.
+36. Maintenance: a document referenced only by a draft is protected; cleanup stays disabled if a source cannot be read.
+37. Discord: the Test button delivers; turning off "Metadata changed" suppresses a metadata-only publish; publishing the same result twice sends one message.
+38. Remove the webhook: Test reports none configured; publishing sends nothing.
+39. Many page requests at once on a PDF: some may answer 503 with Retry-After; the readers retry and every page loads.
+40. Check the monthly cost view after the test: still within R$60; minimum instances is 0.

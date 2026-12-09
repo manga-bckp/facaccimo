@@ -198,3 +198,30 @@ None of this is guaranteed free. Charges depend on usage:
 - **Also billed:** Secret Manager access, Cloud Build and Artifact Registry for deployments, Firebase Hosting transfer, and Cloud Logging. The backend logs only errors.
 
 Set a budget alert under **Billing → Budgets & alerts**. A budget alert notifies you; it does not cap spending.
+
+## Rollout order for document hosting
+
+Run in Cloud Shell (project `facaccimo-and-imgs`, region `us-east1`). Each step is a change; nothing here has
+been run yet.
+
+1. `git pull` and `cd server && npm ci && npm test` (the WASM/PDF libraries install without system packages).
+2. Back up Firestore settings: `gcloud firestore export gs://kanashii-images/facaccimo-backup/$(date +%F)` (optional; costs storage).
+3. Check the bucket stays private: `gcloud storage buckets describe gs://kanashii-images --format='value(iam_configuration.public_access_prevention)'` → `enforced`.
+4. Redeploy the backend with document-friendly sizing:
+   `gcloud run deploy facaccimo-backend --source server --region us-east1 --memory 1Gi --concurrency 10 --min-instances 0 --max-instances 3`
+5. Leave `PERSISTENT_PAGE_CACHE` unset at first (memory cache only; no extra storage cost).
+6. `curl -s https://<backend>/healthz` → 200.
+7. `curl -s -o /dev/null -w '%{http_code}' https://<backend>/doc/AAAAAAAAAAAAAAAA/1` → 401 (no key).
+8. Deploy the frontend: `npm ci && npm run build && firebase deploy --only hosting:facaccimo-and-imgs-52763`.
+9. Install userscript 1.1.0 from `integrations/cubari-userscript/`; key stays in Tampermonkey.
+10. Install the Cubari extension build from branch `facaccimo-private-gateway` (versionCode 5).
+11. Upload one small CBZ in the app (native mode) and confirm it indexes.
+12. Open its chapter in Cubari and in the extension.
+13. Upload one small PDF and confirm rendering.
+14. Configure Discord in Settings and press Test.
+15. Run the 40-item `docs/ACCEPTANCE.md`.
+16. Check logs for errors: `gcloud run services logs read facaccimo-backend --region us-east1 --limit 50`.
+17. Check memory peaks in Cloud Run metrics; raise to 2Gi only if large PDFs/RAR need it.
+18. Check the budget alert for R$60 is still active.
+19. Only then use the CLI for more series (`--mode native`), a few at a time.
+20. Do not run the full collection migration until the small test has been reviewed.

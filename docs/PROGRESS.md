@@ -1,32 +1,35 @@
 # Progress and requirement audit
 
-Branch `main` (tracking `origin/master`). The ZenVinny integration branch `modernize/zenvinny-integration` is merged into `master`. The commits from this round are local and **not pushed**. No live deployment or live reader test has been run: gcloud, firebase and docker are not installed on the development machine.
+Branch `main` (tracking `origin/master`). The ZenVinny integration branch `modernize/zenvinny-integration` is merged into `master`. The commits from this round (document hosting) are local and **not pushed**. No live deployment or live reader test has been run: gcloud, firebase and docker are not installed on the development machine.
 
 Statuses: **Verified (automated)** (tests, lint or local runs) · **Requires live testing** (implemented, needs the deployed backend) · **Partial** · **Not implemented** · **Blocked**.
 
 | Requirement | Status | Where / evidence |
 |---|---|---|
-| §2 Stable image URLs across moves and renames | Verified (automated), requires live testing | server/src/aliases.js, server/test/aliases.test.js (repeated moves, move back, interrupted moves, Unicode) |
-| §3 Draft autosave and account sync | Verified (automated), requires live testing | src/cloud/seriesDraft.js, src/App.vue, tests/unit/cloud/seriesDraft.spec.js |
-| §4 Durable operation checkpoints and recovery page | Verified (automated), requires live testing | src/cloud/operations.js, src/pages/RecoveryPage.vue |
-| §5 Storage browser: copy, move, rename, bulk, replace, ZIP, conflict policies, empty folders, search, thumbnails, virtualization | Verified (automated), requires live testing | src/pages/StorageBrowser.vue, src/cloud/{transfer,thumbs,zipDownload}.js |
-| §6 Cloud images in the chapter editor and cover field | Verified (automated, page list), requires live testing | src/components/CloudImagePicker.vue, src/pages/ChapterEditor.vue |
-| §7 MangaBaka/MangaDex: title/URL/ID search, per-field review, chapter titles and volumes, cache, dedupe, cancel, retries | Verified (automated) | src/collection/metadataMerge.js, src/model/metaRequest.js, src/components/MetadataReview.vue |
-| §8 Discord per-event preferences, test, duplicate prevention | Partial | server-side sending, limits and retries exist; per-event preferences and test button not done |
-| §9 CLI bulk migration | Verified (automated + read-only scan of real collection) | tools/facaccimo-cli.mjs, docs/CLI.md; scan: 21,840 files, 36 series, 339 chapters, 15.07 GiB, 4 excluded |
-| §10 Real-collection detection quirks | Verified (automated) | src/collection/detect.js, tools/test/cli.test.mjs |
-| §11 JSON migration safety and rollback | Verified (automated) | src/collection/migrate.js, docs/CLI.md (Rollback) |
-| §12 PAT persistence | Unchanged from previous audit | server/src/github.js |
-| §13 Proxy hardening (DNS rebinding, size limits, credential forwarding) | Verified (local run) | dev-cors-proxy.js; Firestore rules deny all (firestore.rules) |
-| Owner authorization by UID only (ADMIN_EMAILS removed) | Verified (automated) | server/src/app.js, server/src/config.js |
-| §14 Userscript completion | Not reviewed this round | integrations/cubari-userscript |
-| §15 Android extension | Not built or linted this round | xkana-extensions-source `facaccimo-private-gateway` (1a0e32a86) |
-| §16 Orphan protection using aliases, drafts, pending operations | Partial | aliases block deletes server-side; maintenance page does not yet consult drafts/operations |
-| §17 Electron testing | Not done | |
-| §18 INFRASTRUCTURE.md fixes | Done | docs/INFRASTRUCTURE.md |
-| §19 Performance | Measured | see below |
-| §21 Live acceptance test | Written, not run | docs/ACCEPTANCE.md |
-| Full collection migration | Blocked by design | the owner runs it after deployment |
+| Stable URLs: moved-away paths reserved, never silently reused | Verified (automated) | server/src/app.js, server/test/aliases.test.js |
+| Native storage of ZIP/CBZ, RAR/CBR, 7Z/CB7, PDF with page endpoints | Verified (automated) except RAR | server/src/documents/, server/test/documents.test.js |
+| RAR/CBR | **Partial — not tested** (no RAR file or tool available) | server/src/documents/archives.js |
+| ZIP range reads, ZIP64, Shift_JIS names, CRC, unsafe names skipped | Verified (automated, plus 61 real ZIPs indexed read-only: 4 MiB read in 37 ms) | server/src/documents/zip.js |
+| PDF embedded JPEG byte-identical, rendering, rotation, limits, worker timeout | Verified (automated) | server/src/documents/pdf*.js |
+| Storage mode native/extracted (global, per archive) | Verified (automated) | src/pages/CollectionImport.vue |
+| Import preview with page thumbnails, PDF page ranges, splitting/combining | **Partial** | page ranges in the cloud picker only; no split/combine UI |
+| Document records, chunked manifests, original download, cache identity, ETags | Verified (automated), requires live testing | server/src/documents/service.js, store.js |
+| Cubari JSON with mixed sources | Verified (automated) | src/collection/buildSeries.js, tests/unit/collection/documents.spec.js |
+| Userscript 1.1.0: document pages, concurrency, retries, safe downloads | Verified (automated, jsdom) — requires live testing | integrations/cubari-userscript/ |
+| Android extension: document pages, busy gateway | Built (Spotless + assembleDebug, v1.6.5) — requires live testing | extensions-source `facaccimo-private-gateway` 4e1d50741 (local, not pushed) |
+| Storage browser and picker document support | Verified (lint/build), requires live testing | src/pages/StorageBrowser.vue, src/components/CloudImagePicker.vue |
+| Orphan cleanup: drafts, operations, aliases, documents; disabled when incomplete | Verified (automated) | src/collection/maintenance.js |
+| Discord: per-event preferences, test, replace/remove, dedupe, publish-only | Verified (automated), requires live testing | server/src/discord.js, src/cloud/discordEvents.js. Dedupe is per instance |
+| PAT stays server-side | Verified (code review) | server/src/github.js returns username/login/scopes only |
+| Public-repo secret scan (tree + all history) | Verified: no tokens, webhooks, API keys or private keys | regex scan; no values printed |
+| GitHub Actions | Fixed: CI token restricted to read | .github/workflows/ci.yml |
+| CLI native mode | Verified (automated) | tools/facaccimo-cli.mjs, tools/firestoreRest.mjs |
+| Cloud Run sizing for documents | Documented, not applied | docs/DOCUMENTS.md, docs/INFRASTRUCTURE.md rollout |
+| Electron verification | **Not done** | |
+| Live deployment and acceptance (40 items) | Written, not run | docs/ACCEPTANCE.md |
+| Full collection migration | Blocked by design | owner runs it after the small test |
+
+Collection inventory (read-only): 22,450 files, 33.03 GiB including 16.4 GiB of `.git`; 61 ZIPs (1.6 GiB), no RAR/7Z/PDF.
 
 ## Performance (measured on the development machine)
 
