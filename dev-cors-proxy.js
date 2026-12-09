@@ -10,6 +10,7 @@
 
 const http = require('http');
 const https = require('https');
+const dns = require('dns');
 
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -19,6 +20,10 @@ const DEFAULT_TIMEOUT_MS = 30000;
 const parsedTimeout = Number(process.env.UPSTREAM_TIMEOUT_MS);
 const UPSTREAM_TIMEOUT_MS = Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : DEFAULT_TIMEOUT_MS;
 const MAX_BODY_BYTES = Number(process.env.MAX_BODY_BYTES) || 10 * 1024 * 1024;
+const MAX_RESPONSE_BYTES = Number(process.env.MAX_RESPONSE_BYTES) || 200 * 1024 * 1024;
+// Credentials are forwarded only to hosts that need them, so a redirect that
+// the browser follows back through this proxy cannot carry them elsewhere.
+const CREDENTIAL_HOSTS = ['github.com', 'api.github.com', 'api.imgur.com', 'discord.com'];
 
 // Hosts the app legitimately needs to reach through the proxy.
 // Single source of truth: allowed-hosts.json (shared with src/CorsProxy.js).
@@ -60,10 +65,24 @@ function isPrivateOrSpecialHost(host) {
   if (h === '::1' || h === '::' || h === '[::1]' || h === '[::]') return true;
   if (h.startsWith('fe80') || h.startsWith('fc') || h.startsWith('fd')) return true;
   if (h.startsWith('[fe80') || h.startsWith('[fc') || h.startsWith('[fd')) return true;
+  if (h === 'fd00:ec2::254' || /^(22[4-9]|23\d|24\d|25[0-5])\./.test(h)) return true; // metadata, multicast/reserved
   // IPv4-mapped IPv6
   const mapped = h.match(/::ffff:(\d+\.\d+\.\d+\.\d+)/);
   if (mapped && isPrivateOrSpecialHost(mapped[1])) return true;
   return false;
+}
+
+// Resolves the hostname and refuses private, loopback, link-local and metadata
+// addresses at connection time (protects against DNS rebinding).
+function safeLookup(hostname, options, callback) {
+  dns.lookup(hostname, options, (err, address, family) => {
+    if (err) return callback(err);
+    const list = Array.isArray(address) ? address : [{ address, family }];
+    if (!list.length || list.some(a => isPrivateOrSpecialHost(a.address))) {
+      return callback(Object.assign(new Error('Resolved to a blocked address'), { code: 'EBLOCKED' }));
+    }
+    callback(null, address, family);
+  });
 }
 
 function fail(res, corsHeaders, status, body) {
@@ -142,6 +161,10 @@ const server = http.createServer((req, res) => {
     delete headers[header];
   }
   headers.host = targetUrl.host;
+  if (!CREDENTIAL_HOSTS.includes(host.toLowerCase())) {
+    delete headers.authorization;
+    delete headers.cookie;
+  }
   // MangaDex blocks browser User-Agents on its cover CDN. Replace with a
   // non-browser UA so images can be fetched and displayed.
   if (targetUrl.hostname === 'mangadex.org' || targetUrl.hostname.endsWith('.mangadex.org')) {
@@ -158,7 +181,7 @@ const server = http.createServer((req, res) => {
     try { absoluteTimer && clearTimeout(absoluteTimer); } catch (e) { /* ignore */ }
   };
 
-  const proxyReq = client.request(targetUrl, {method: req.method, headers}, proxyRes => {
+  const proxyReq = client.request(targetUrl, {method: req.method, headers, lookup: safeLookup}, proxyRes => {
     const responseHeaders = {...proxyRes.headers};
     for (const header of STRIP_RESPONSE_HEADERS) {
       delete responseHeaders[header];
@@ -182,6 +205,18 @@ const server = http.createServer((req, res) => {
     proxyRes.on('error', err => {
       console.error(req.method + ' ' + targetUrl.host + ' response failed: ' + err.message);
       fail(res, corsHeaders, 502, 'Proxy upstream error');
+    });
+    if (Number(proxyRes.headers['content-length']) > MAX_RESPONSE_BYTES) {
+      abortUpstream();
+      return fail(res, corsHeaders, 502, 'Upstream response too large');
+    }
+    let received = 0;
+    proxyRes.on('data', chunk => {
+      received += chunk.length;
+      if (received > MAX_RESPONSE_BYTES) {
+        abortUpstream();
+        res.destroy();
+      }
     });
     res.writeHead(proxyRes.statusCode, {...responseHeaders, ...corsHeaders});
     proxyRes.pipe(res);

@@ -1,5 +1,6 @@
 # Changelog
 
+12.09.2026 — Block private addresses after DNS resolution, cap upstream response size and forward credentials only to hosts that need them in the local proxy (dev-cors-proxy.js)
 12.09.2026 — Add collection workflow benchmark (tools/bench.mjs, package.json)
 12.09.2026 — Add command-line collection scan, resumable checksum-verified upload and series JSON builder sharing the browser detector (tools/facaccimo-cli.mjs, tools/test/cli.test.mjs, src/collection/buildSeries.js, src/collection/archives.js, src/collection/maintenance.js, package.json)
 12.09.2026 — Review MangaBaka and MangaDex metadata field by field, review chapter titles and volumes with ambiguous-release choices, and search by title, URL or ID (src/collection/metadataMerge.js, src/components/MetadataReview.vue, src/pages/ChapterManager.vue, src/model/MangaBaka.js, src/model/MangaDex.js)
