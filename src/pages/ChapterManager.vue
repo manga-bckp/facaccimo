@@ -8,8 +8,24 @@
               Overview
             </p>
             <div class="buttons">
-              <b-button type="is-danger" @click="discard">Discard</b-button>
-              <b-button type="is-success" @click="save">Save</b-button>
+              <b-field grouped style="margin-bottom:0;">
+                <b-input
+                  v-model="mangabakaId"
+                  placeholder="MangaBaka ID"
+                  style="max-width:120px"
+                  size="is-small"
+                  @keyup.enter.native="importMangabaka"
+                />
+                <b-button
+                  @click="importMangabaka"
+                  type="is-info"
+                  icon-pack="fas"
+                  icon-left="download"
+                  :loading="importingMangaBaka"
+                />
+              </b-field>
+              <b-button type="is-danger" @click="discard" icon-pack="fas" icon-left="eject"/>
+              <b-button type="is-success" @click="save" icon-pack="fas" icon-left="save"/>
             </div>
           </header>
           <div class="card-content">
@@ -126,6 +142,7 @@ import Vue from "vue";
 import Chapter from "@/model/Chapter";
 import Groups from "@/model/Groups";
 import GDrive from "@/GDrive";
+import axios from "axios";
 
 export default {
   name: 'ChapterManager',
@@ -135,7 +152,9 @@ export default {
   data: function () {
     return {
       currentPage: 1,
-      checkedRows: []
+      checkedRows: [],
+      mangabakaId: '',
+      importingMangaBaka: false
     }
   },
   computed: {
@@ -246,7 +265,45 @@ export default {
         return (+a) - (+b);
       }
       return (+b) - (+a);
-    }
+    },
+
+    async importMangabaka() {
+      if (!this.mangabakaId) {
+        this.$buefy.toast.open({message: 'You must enter an ID!', type: 'is-warning'})
+        return;
+      }
+      this.importingMangaBaka = true;
+      try {
+        const response = await axios.get(`https://api.mangabaka.dev/v1/series/${this.mangabakaId}`);
+        if (response.data && response.data.data) {
+          const d = response.data.data;
+          // Fill in the fields as much as possible (defensive for nulls):
+          this.series.title = d.titles?.find(t => t.is_primary)?.title ?? d.titles?.[0]?.title ?? '';
+          this.series.artist = (d.artists && d.artists.length > 0) ? d.artists.join(', ') : '';
+          this.series.author = (d.authors && d.authors.length > 0) ? d.authors.join(', ') : '';
+          this.series.description = d.description ?? '';
+          // Try each cover by preference, fallback to null/empty string
+          this.series.cover =
+            d.cover?.x350?.x3 ||
+            d.cover?.x350?.x2 ||
+            d.cover?.x350?.x1 ||
+            d.cover?.x250?.x3 ||
+            d.cover?.x250?.x2 ||
+            d.cover?.x250?.x1 ||
+            d.cover?.x150?.x3 ||
+            d.cover?.x150?.x2 ||
+            d.cover?.x150?.x1 ||
+            d.cover?.raw?.url ||
+            '';
+          this.$buefy.toast.open({message: "Imported MangaBaka info!", type: "is-success"});
+        } else {
+          throw new Error("No data returned.");
+        }
+      } catch (e) {
+        this.$buefy.toast.open({message: `Failed to import MangaBaka info! (${e.response?.data?.message || e.message})`, type: "is-danger"});
+      }
+      this.importingMangaBaka = false;
+    },
   },
   props: {
     series: Series,
