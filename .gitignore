@@ -4,6 +4,7 @@ node_modules
 
 *.sh
 *.pid
+/issues
 /cors-buster
 
 # local env files

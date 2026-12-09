@@ -1,12 +1,22 @@
 import * as GitHub from "github-api";
 import * as git from "isomorphic-git"
-import * as http from "isomorphic-git/http/node"
+import * as http from "isomorphic-git/http/web"
 import LightningFS from "@isomorphic-git/lightning-fs"
 import Requestable from "github-api/dist/components/Requestable";
 import CorsProxy from "./CorsProxy";
 
-// Simple flag for testing
-const DRY_RUN = false;
+// Rejections can be non-Error values or Errors without a message string.
+function errorMessage(err) {
+    if (err && typeof err.message === 'string' && err.message) {
+        return err.message;
+    }
+    return typeof err === 'string' ? err : '';
+}
+
+function isPushRejected(err) {
+    return !!err && (err.code === 'PushRejectedError' ||
+        /(non-fast-forward|not a simple fast-forward|fetch first)/i.test(errorMessage(err)));
+}
 
 export default class GitHubUtils {
     static createGH(username, pat) {
@@ -16,52 +26,70 @@ export default class GitHubUtils {
         });
     }
 
-    static getRepoList(username, pat) {
+    static getRepoList(username, pat, params) {
         let gh = this.createGH(username, pat);
-        return gh.getUser().listRepos();
+        return gh.getUser().listRepos(Object.assign({
+            per_page: 100,
+            affiliation: 'owner,collaborator,organization_member',
+            sort: 'updated'
+        }, params || {}));
     }
 
-    static createPages(username, repo, branch, pat) {
-        return new RepositoryExtension(repo, {
-            username: username,
-            password: pat
-        }).createPages(branch, null, null);
+    // The user list defaults to 30 entries per page and caps at 100, so walk
+    // the pages instead of showing only the first page.
+    static async getAllRepos(username, pat) {
+        const repos = [];
+        let page = 1;
+        while (page <= 50) {
+            const response = await GitHubUtils.getRepoList(username, pat, { page: page });
+            const batch = (response && response.data) || [];
+            repos.push(...batch);
+            const link = response && response.headers && (response.headers.link || response.headers.Link);
+            if (batch.length < 100 || !link || String(link).indexOf('rel="next"') === -1) {
+                break;
+            }
+            page++;
+        }
+        return repos;
     }
+
 
     static getEmail(username, pat) {
         let gh = this.createGH(username, pat);
         return gh.getUser().getEmails().then(value => {
-            for (const email of value.data) {
-                if (email.primary) {
+            const data = (value && value.data) || [];
+            for (const email of data) {
+                if (email && email.primary) {
                     return email.email;
                 }
             }
-            return value.data[0].email;
+            return data.length ? data[0].email : '';
         });
     }
 
-    static createRepo(username, pat, repoName) {
+    static createRepo(username, pat, repoName, isPrivate = false) {
         let gh = this.createGH(username, pat);
         return gh.getUser().createRepo({
             name: repoName,
+            private: isPrivate,
             description: 'Automatically created repository for cubari.moe'
         });
     }
 
     static cloneRepo(fullName) {
-        const fs = new LightningFS('fs', { wipe: true });
+        const fs = new LightningFS('fs-' + Date.now(), { wipe: true });
         return git.clone({
             fs: fs,
             http: http,
             dir: '/',
             corsProxy: CorsProxy.getProxyUrl(),
-            url: 'https://github.com/' + fullName
+            url: 'https://github.com/' + String(fullName || '').split('/').map(encodeURIComponent).join('/')
         })
             .then(() => {
                 return fs;
             })
             .catch((err) => {
-                if (err.message.indexOf('Could not find HEAD') !== -1) {
+                if (errorMessage(err).indexOf('Could not find HEAD') !== -1) {
                     return git.init({
                         fs: fs,
                         dir: '/',
@@ -107,25 +135,47 @@ export default class GitHubUtils {
     }
 
     static push(promise, fs, username, pat) {
-        if (DRY_RUN) {
-            return promise.then(() => {
-                console.log('Not pushing, because DRY_RUN');
-            })
-        } else {
-            return promise
-                .then(() => {
-                    return git.push({
-                        fs: fs,
-                        dir: '/',
-                        http: http,
-                        corsProxy: CorsProxy.getProxyUrl(),
-                        onAuth: () => ({ username: username, password: pat })
-                    });
-                });
-        }
+        return promise.then(() => GitHubUtils.pushOnly(fs, username, pat));
+    }
+
+    static pushOnly(fs, username, pat, force = false) {
+        let authFailed = false;
+        return git.push({
+            fs: fs,
+            dir: '/',
+            http: http,
+            corsProxy: CorsProxy.getProxyUrl(),
+            force: force,
+            onAuth: () => ({ username: username, password: pat }),
+            onAuthFailure: () => {
+                authFailed = true;
+                return { cancel: true };
+            }
+        }).catch(err => {
+            if (authFailed) {
+                const error = new Error('GitHub rejected the token while pushing. Check that it still has the "repo" scope.');
+                error.code = 'AuthFailure';
+                throw error;
+            }
+            if (isPushRejected(err)) {
+                const error = new Error('The repository changed on GitHub while you were editing, so this push was rejected.');
+                error.code = 'PushRejectedError';
+                error.remoteChanged = true;
+                throw error;
+            }
+            throw err;
+        });
+    }
+
+    // Retry the already-committed local state, overwriting the remote branch.
+    static pushForce(fs, username, pat) {
+        return GitHubUtils.pushOnly(fs, username, pat, true);
     }
 
     static addSeries(name, series, username, pat, fs, email) {
+        if (typeof name !== 'string' || !name || /[\\/]/.test(name) || name === '.' || name === '..') {
+            return Promise.reject(new Error('Invalid series file name'));
+        }
         return this.push(
             this.commit(
                 fs.promises.writeFile('/' + name, JSON.stringify(series, null, 2))
@@ -140,6 +190,9 @@ export default class GitHubUtils {
     }
 
     static deleteSeries(name, username, pat, fs, email) {
+        if (typeof name !== 'string' || !name || /[\\/]/.test(name) || name === '.' || name === '..') {
+            return Promise.reject(new Error('Invalid series file name'));
+        }
         return this.push(
             this.commit(
                 fs.promises.unlink('/' + name, {})
@@ -153,19 +206,22 @@ export default class GitHubUtils {
             fs, username, pat);
     }
 
-    static rename(oldName, newName, fs) {
-        return Promise.all([
-            git.remove({
-                fs: fs,
-                dir: '/',
-                filepath: oldName
-            }),
-            git.add({
-                fs: fs,
-                dir: '/',
-                filepath: newName
-            })
-        ]);
+    static async rename(oldName, newName, fs) {
+        if (typeof oldName !== 'string' || typeof newName !== 'string' ||
+            !oldName || !newName || /[\\/]/.test(oldName) || /[\\/]/.test(newName) ||
+            oldName === '.' || oldName === '..' || newName === '.' || newName === '..') {
+            throw new Error('Invalid file name');
+        }
+        let data;
+        try {
+            data = await fs.promises.readFile('/' + oldName);
+        } catch (e) {
+            throw new Error('Source file not found: ' + oldName);
+        }
+        await fs.promises.writeFile('/' + newName, data);
+        await fs.promises.unlink('/' + oldName);
+        await git.remove({ fs: fs, dir: '/', filepath: oldName });
+        await git.add({ fs: fs, dir: '/', filepath: newName });
     }
 
     static getCurrentBranch(repo, fs) {
@@ -176,13 +232,18 @@ export default class GitHubUtils {
     }
 
     static getSeriesUrl(name, branch, repo) {
-        return 'https://raw.githubusercontent.com/' + repo + '/' + branch + '/' + name;
+        const encodeSeg = p => String(p || '').split('/').map(encodeURIComponent).join('/');
+        return 'https://raw.githubusercontent.com/' + encodeSeg(repo) + '/' + encodeSeg(branch) + '/' + encodeURIComponent(name);
     }
 
     static getBase64EncodedSlug(rawGithubUrl) {
         const url = new URL(rawGithubUrl);
         // Base64 URL-encoded with no padding
-        return btoa(url.host.split(".")[0] + url.pathname)
+        const raw = url.host.split('.')[0] + url.pathname;
+        const bytes = new TextEncoder().encode(raw);
+        let binary = '';
+        for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+        return btoa(binary)
             .replace(/\+/g, "-")
             .replace(/\//g, "_")
             .replace(/=/g, "");
@@ -212,7 +273,14 @@ class RepositoryExtension extends Requestable {
      */
     constructor(fullname, auth) {
         super(auth, null, "mercy-preview");
-        this.__fullname = fullname;
+        if (typeof fullname !== 'string') {
+            throw new TypeError('Invalid repository full name: expected "owner/repo"');
+        }
+        const segments = fullname.split('/').map(s => s.trim());
+        if (segments.length !== 2 || segments.some(s => s.length === 0)) {
+            throw new TypeError('Invalid repository full name: expected "owner/repo"');
+        }
+        this.__fullname = segments.map(s => encodeURIComponent(s)).join('/');
     }
 
     /**
@@ -236,15 +304,4 @@ class RepositoryExtension extends Requestable {
         return this._request('PUT', `/repos/${this.__fullname}/topics`, { names: topics }, cb);
     }
 
-    /**
-     * Configures a GitHub Pages site
-     * @see https://docs.github.com/en/rest/reference/repos#create-a-github-pages-site
-     * @param {string} branch - The repository branch used to publish your site's source files
-     * @param {string|null} path - The repository directory that includes the source files for the Pages site
-     * @param {Requestable.callback} cb - will receive the comparison
-     * @return {Promise} - the promise for the http request
-     */
-    createPages(branch, path, cb) {
-        return this._request('POST', `/repos/${this.__fullname}/pages`, { source: { branch: branch, path: path ?? '/' } }, cb);
-    }
 }
