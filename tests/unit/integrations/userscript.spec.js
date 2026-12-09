@@ -125,13 +125,14 @@ describe('Cubari userscript', () => {
       },
     });
     const imgs = [];
-    for (let i = 0; i < 65; i++) {
+    for (let i = 0; i < 205; i++) {
       const img = new Image();
       img.src = `${GW}/img/manga/A/${i}.jpg`;
       imgs.push(img);
-      await flush();
+      if (i % 50 === 0 || i === 204) await flush();
     }
-    expect(imgs[64].src).toMatch(/^blob:test\//);
+    for (let i = 0; i < 10 && !imgs[204].src.startsWith('blob:'); i++) await flush();
+    expect(imgs[204].src).toMatch(/^blob:test\//);
     expect(revoked).toBe(5);
-  });
+  }, 20000);
 });

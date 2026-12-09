@@ -39,3 +39,11 @@ For each gateway image, the script asks the gateway (`POST /img-sign`, batched, 
 
 - This has not been tested against live cubari.moe yet. It was built from Cubari's current `develop` source (`proxy/static/js/init.js`) and unit-tested under jsdom.
 - Parser-inserted cover images can fire one unauthenticated request (answered 401) before the observer swaps in the signed URL. The page is unaffected.
+
+## Archive and PDF pages (1.1.0)
+
+Pages of archives and PDFs hosted natively are published as `https://<gateway>/doc/<documentId>/<page>`.
+The script loads them like private images: through Tampermonkey, with the key in the `Authorization`
+header, never in the URL. At most 4 gateway downloads run at once; a busy gateway (503) is retried with
+backoff. Chapter downloads on Cubari work too: gateway URLs are always answered by the script (errors become
+HTTP error responses), so Cubari never falls back to sending your private URLs to its public image proxy.

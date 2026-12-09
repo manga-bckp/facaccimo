@@ -1,5 +1,6 @@
 # Changelog
 
+12.09.2026 — Load archive and PDF pages in the Cubari userscript, bound parallel downloads with retries, keep more pages for webtoon mode and never let chapter downloads fall back to Cubari's public proxy (integrations/cubari-userscript/, tests/unit/integrations/)
 12.09.2026 — Add Discord per-event notification preferences, test message, webhook replace/remove in cloud mode and duplicate prevention for repeated publishes (server/src/discord.js, server/test/services.test.js, src/cloud/discordEvents.js, src/components/DiscordSettings.vue, src/pages/CloudConnect.vue, src/DiscordWebhook.js, src/App.vue, tests/unit/cloud/discordEvents.spec.js)
 12.09.2026 — Count unpublished drafts, unfinished operations, document records and moved paths before calling a file unused; keep cleanup disabled while any reference source is unreadable (src/collection/maintenance.js, src/pages/MaintenancePage.vue, tests/unit/collection/maintenance.spec.js)
 12.09.2026 — Show archives and PDFs in the storage browser with index status, page previews, reindexing, cache clearing, original download and document references (src/pages/StorageBrowser.vue)
