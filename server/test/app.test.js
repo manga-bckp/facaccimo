@@ -47,6 +47,7 @@ function fakeBucket(objects) {
   });
   return {
     calls,
+    objects,
     file,
     async getFiles(opts) {
       calls.push(['getFiles', opts]);
@@ -244,6 +245,9 @@ test('management API', async (t) => {
   await t.test('copy refuses to overwrite and delete removes', async () => {
     const copy = (to) => req('/api/objects/copy', as('good', { method: 'POST', body: JSON.stringify({ from: 'manga/One/ch1/001.jpg', to }) }));
     assert.strictEqual((await copy('manga/One/ch1/002.jpg')).status, 200);
+    // Same bytes again is a finished copy; different bytes at the destination are a conflict.
+    assert.strictEqual((await copy('manga/One/ch1/002.jpg')).status, 200);
+    bucket.objects['manga/One/ch1/002.jpg'] = { ...bucket.objects['manga/One/ch1/002.jpg'], meta: { ...bucket.objects['manga/One/ch1/002.jpg'].meta, md5Hash: 'other' } };
     assert.strictEqual((await copy('manga/One/ch1/002.jpg')).status, 409);
     assert.strictEqual((await req('/api/objects?path=manga/One/ch1/002.jpg', as('good', { method: 'DELETE' }))).status, 200);
     assert.strictEqual((await req('/api/objects?path=manga/One/ch1/002.jpg', as('good', { method: 'DELETE' }))).status, 404);

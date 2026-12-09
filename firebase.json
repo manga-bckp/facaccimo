@@ -50,5 +50,8 @@
       }
     ],
     "site": "facaccimo-and-imgs-52763"
+  },
+  "firestore": {
+    "rules": "firestore.rules"
   }
 }

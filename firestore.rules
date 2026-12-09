@@ -1,0 +1,11 @@
+rules_version = '2';
+// Accounts, drafts, operations and image aliases are only read and written by
+// the Cloud Run backend through the Admin SDK, which bypasses these rules.
+// Browsers never access Firestore directly.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

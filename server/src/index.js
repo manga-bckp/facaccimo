@@ -11,6 +11,7 @@ const { SecretStore } = require('./secrets');
 const { createGitHub } = require('./github');
 const { createDiscord } = require('./discord');
 const { createSettings } = require('./settings');
+const { firestoreAliasStore, aliasResolver } = require('./aliases');
 
 const config = loadConfig();
 const missing = [];
@@ -32,9 +33,12 @@ const services = {
   github: createGitHub({ store: new SecretStore(secrets, config.projectId, config.githubSecret) }),
   discord: createDiscord({ store: new SecretStore(secrets, config.projectId, config.discordSecret) }),
 };
+let aliases = null;
 if (config.firestore) {
   const { getFirestore } = require('firebase-admin/firestore');
-  services.settings = createSettings({ db: getFirestore() });
+  const db = getFirestore();
+  services.settings = createSettings({ db });
+  aliases = aliasResolver(firestoreAliasStore(db));
 }
 
 const handler = createApp({
@@ -42,6 +46,7 @@ const handler = createApp({
   bucket: new Storage().bucket(config.bucket),
   verifyIdToken: (token) => auth.verifyIdToken(token),
   services,
+  aliases,
 });
 
 const server = http.createServer(handler);

@@ -1,5 +1,8 @@
 # Changelog
 
+12.09.2026 — Add deny-all Firestore rules for backend-only collections (firestore.rules, firebase.json)
+12.09.2026 — Add empty-folder markers and paginated recursive storage search (server/src/app.js, src/cloud/api.js)
+12.09.2026 — Keep published image URLs working after moves with single-hop Firestore aliases and verified copy-alias-delete moves (server/src/aliases.js, server/src/app.js, server/src/index.js, src/cloud/api.js)
 12.09.2026 — Document Firestore, credential secrets, signed-URL IAM and progress audit (docs/INFRASTRUCTURE.md, docs/PROGRESS.md, AGENTS.md)
 12.09.2026 — Add storage maintenance page with usage, orphan, missing-image, duplicate and BRL cost reports (src/collection/maintenance.js, src/pages/MaintenancePage.vue, src/App.vue)
 12.09.2026 — Add storage browser with signed thumbnails, rename, move, delete and upload (src/pages/StorageBrowser.vue, src/App.vue)

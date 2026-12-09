@@ -14,6 +14,10 @@ const {
 
 const MAX_JSON_BYTES = 1024 * 1024;
 const MAX_SIGN_BATCH = 200;
+const MAX_SEARCH_SCAN = 5000;
+// Zero-byte marker that keeps an empty folder visible. It starts with a dot, so
+// uploads, imports and published JSON never treat it as a page.
+const FOLDER_MARKER = '.facaccimo-folder';
 
 class HttpError extends Error {
   constructor(status, message, extra) {
@@ -98,7 +102,7 @@ function readHead(file, bytes) {
   });
 }
 
-function createApp({ config, bucket, verifyIdToken, services = {}, log = console }) {
+function createApp({ config, bucket, verifyIdToken, services = {}, aliases = null, log = console }) {
   const limiter = new FailureLimiter(config.authFailuresPerMinute);
   const apiMethods = 'GET, POST, PUT, DELETE, OPTIONS';
 
@@ -142,6 +146,35 @@ function createApp({ config, bucket, verifyIdToken, services = {}, log = console
     }
   }
 
+  // Returns the stored object for a path, following a move alias when the
+  // original object no longer exists.
+  async function resolveObject(path) {
+    try {
+      const [meta] = await bucket.file(path).getMetadata();
+      return { path, meta };
+    } catch (e) {
+      if (!isCode(e, 404) || !aliases) throw e;
+    }
+    const target = await aliases.resolve(path);
+    if (!target) throw new HttpError(404, 'Not found');
+    try {
+      const [meta] = await bucket.file(target).getMetadata();
+      return { path: target, meta };
+    } catch (e) {
+      if (isCode(e, 404)) {
+        aliases.invalidate([path]);
+        throw new HttpError(404, 'Not found');
+      }
+      throw e;
+    }
+  }
+
+  async function signedUrlFor(path, expires) {
+    const { path: current } = await resolveObject(path);
+    const [url] = await bucket.file(current).getSignedUrl({ version: 'v4', action: 'read', expires });
+    return url;
+  }
+
   function gatewayHeaders(req) {
     return {
       ...corsHeaders(req.headers.origin, config.gatewayOrigins, 'GET, HEAD, POST, OPTIONS'),
@@ -168,14 +201,9 @@ function createApp({ config, bucket, verifyIdToken, services = {}, log = console
     }
     if (path.endsWith('/')) throw new HttpError(404, 'Not found');
 
-    const file = bucket.file(path);
-    let meta;
-    try {
-      [meta] = await file.getMetadata();
-    } catch (e) {
-      if (isCode(e, 404)) throw new HttpError(404, 'Not found');
-      throw e;
-    }
+    const resolved = await resolveObject(path);
+    const file = bucket.file(resolved.path);
+    const { meta } = resolved;
     // Only images are served, so nothing in the bucket can be rendered as a document.
     if (!IMAGE_TYPES.has(meta.contentType)) throw new HttpError(404, 'Not found');
 
@@ -232,28 +260,71 @@ function createApp({ config, bucket, verifyIdToken, services = {}, log = console
       paths.map(async (raw) => {
         const p = safeObjectPath(String(raw), config.imagePrefix);
         if (!p || p.endsWith('/') || !typeForName(p)) return;
-        [urls[raw]] = await bucket.file(p).getSignedUrl({ version: 'v4', action: 'read', expires });
+        try {
+          urls[raw] = await signedUrlFor(p, expires);
+        } catch (e) {
+          if (!(e instanceof HttpError)) throw e;
+        }
       })
     );
     send(res, 200, { urls, expiresAt: new Date(expires).toISOString() }, headers);
   }
 
+  // Copies, or moves by copy-verify-alias-delete. Every step is idempotent, so
+  // an interrupted move is finished by sending the same request again: a
+  // destination with the source's bytes counts as done, and the source is only
+  // deleted (at the generation that was copied) once the alias is stored.
   async function copyOrMove(body, move) {
     const from = imagePath(body.from);
     const to = imagePath(body.to);
     if (from === to) throw new HttpError(400, 'Source and destination are the same');
-    const opts = body.overwrite ? {} : { preconditionOpts: { ifGenerationMatch: 0 } };
-    if (body.sourceGeneration) opts.preconditionOpts = { ...(opts.preconditionOpts || {}), ifSourceGenerationMatch: body.sourceGeneration };
     const src = bucket.file(from);
+    const dest = bucket.file(to);
+    let srcMeta = null;
     try {
-      if (move) await src.move(to, opts);
-      else await src.copy(bucket.file(to), opts);
+      [srcMeta] = await src.getMetadata();
     } catch (e) {
-      if (isCode(e, 412)) throw new HttpError(409, 'Destination already exists or source changed');
-      throw e;
+      if (!isCode(e, 404)) throw e;
     }
-    const [meta] = await bucket.file(to).getMetadata();
-    return { from, to, file: publicFile({ name: to, metadata: meta }) };
+    if (!srcMeta) {
+      // Source already gone: a finished earlier attempt of this same move.
+      if (move && aliases && (await aliases.store.get(from)) === to) {
+        const [meta] = await dest.getMetadata();
+        return { from, to, resumed: true, file: publicFile({ name: to, metadata: meta }) };
+      }
+      throw new HttpError(404, 'Source not found');
+    }
+    if (body.sourceGeneration && String(body.sourceGeneration) !== String(srcMeta.generation)) {
+      throw new HttpError(409, 'Source changed since it was listed');
+    }
+    let destMeta = null;
+    try {
+      [destMeta] = await dest.getMetadata();
+    } catch (e) {
+      if (!isCode(e, 404)) throw e;
+    }
+    const same = destMeta && destMeta.md5Hash && destMeta.md5Hash === srcMeta.md5Hash;
+    if (destMeta && !same && !body.overwrite) throw new HttpError(409, 'Destination already exists', { conflict: true });
+    if (!same) {
+      const preconditionOpts = { ifSourceGenerationMatch: srcMeta.generation, ifGenerationMatch: destMeta ? destMeta.generation : 0 };
+      try {
+        await src.copy(dest, { preconditionOpts });
+      } catch (e) {
+        if (isCode(e, 412)) throw new HttpError(409, 'Destination already exists or source changed');
+        throw e;
+      }
+      [destMeta] = await dest.getMetadata();
+      if (destMeta.md5Hash !== srcMeta.md5Hash) throw new HttpError(500, 'Copy verification failed; the source was kept');
+    }
+    if (move) {
+      if (!aliases) throw new HttpError(503, 'Moving needs the alias store (FIRESTORE_ENABLED=1); copy instead');
+      await aliases.store.recordMove([{ from, to }]);
+      aliases.invalidate([from, to, ...(await aliases.store.listTargeting(to))]);
+      await src.delete({ ifGenerationMatch: srcMeta.generation }).catch((e) => {
+        if (!isCode(e, 404) && !isCode(e, 412)) throw e;
+      });
+    }
+    return { from, to, file: publicFile({ name: to, metadata: destMeta }) };
   }
 
   const storageRoutes = [
@@ -283,7 +354,8 @@ function createApp({ config, bucket, verifyIdToken, services = {}, log = console
       return {
         prefix,
         folders: (raw && raw.prefixes) || [],
-        files: files.filter((f) => !f.name.endsWith('/')).map(publicFile),
+        files: files.filter((f) => !f.name.endsWith('/') && !f.name.endsWith('/' + FOLDER_MARKER)).map(publicFile),
+        markers: files.filter((f) => f.name.endsWith('/' + FOLDER_MARKER)).map((f) => f.name),
         nextPageToken: (next && next.pageToken) || null,
       };
     }],
@@ -353,7 +425,12 @@ function createApp({ config, bucket, verifyIdToken, services = {}, log = console
       const urls = {};
       await Promise.all(paths.map(async (raw) => {
         const p = safeObjectPath(String(raw), config.imagePrefix);
-        if (p && !p.endsWith('/')) [urls[raw]] = await bucket.file(p).getSignedUrl({ version: 'v4', action: 'read', expires });
+        if (!p || p.endsWith('/')) return;
+        try {
+          urls[raw] = await signedUrlFor(p, expires);
+        } catch (e) {
+          if (!(e instanceof HttpError)) throw e;
+        }
       }));
       return { urls, expiresAt: new Date(expires).toISOString() };
     }],
@@ -361,9 +438,73 @@ function createApp({ config, bucket, verifyIdToken, services = {}, log = console
     ['POST', '/api/objects/copy', async ({ body }) => copyOrMove(await body(), false)],
     ['POST', '/api/objects/move', async ({ body }) => copyOrMove(await body(), true)],
 
+    // Earlier paths that published URLs may still use for this object.
+    ['GET', '/api/aliases', async ({ url }) => {
+      const path = objectPath(url.searchParams.get('path'));
+      if (!aliases) return { path, aliases: [], target: null };
+      return { path, aliases: await aliases.store.listTargeting(path), target: await aliases.store.get(path) };
+    }],
+
+    // Maps earlier paths to current ones for reference checks (missing paths are omitted).
+    ['POST', '/api/aliases/resolve', async ({ body }) => {
+      const b = await body();
+      const paths = Array.isArray(b.paths) ? b.paths.slice(0, 1000) : [];
+      const targets = {};
+      if (aliases) {
+        await Promise.all(paths.map(async (raw) => {
+          const p = safeObjectPath(String(raw), config.imagePrefix);
+          const t = p && (await aliases.resolve(p));
+          if (t) targets[raw] = t;
+        }));
+      }
+      return { targets };
+    }],
+
+    ['POST', '/api/folders', async ({ body }) => {
+      const b = await body();
+      const folder = objectPath(String(b.path || '').replace(/\/?$/, '/'));
+      if (folder === config.imagePrefix || excludedPath(folder.slice(0, -1))) throw new HttpError(400, 'Invalid folder name');
+      await bucket.file(folder + FOLDER_MARKER).save('', { contentType: 'application/x-empty', preconditionOpts: { ifGenerationMatch: 0 } }).catch((e) => {
+        if (!isCode(e, 412)) throw e;
+      });
+      return { folder };
+    }],
+
+    // Recursive search under a prefix. Each call scans a bounded number of
+    // objects and returns a token to continue, so nothing is silently skipped.
+    ['GET', '/api/search', async ({ url }) => {
+      const prefix = objectPath(url.searchParams.get('prefix') || config.imagePrefix);
+      if (!prefix.endsWith('/')) throw new HttpError(400, 'Prefix must end with /');
+      const q = (url.searchParams.get('q') || '').toLowerCase();
+      if (!q) throw new HttpError(400, 'Missing query');
+      let pageToken = url.searchParams.get('pageToken') || undefined;
+      const files = [];
+      const folders = new Set();
+      let scanned = 0;
+      do {
+        const [batch, next] = await bucket.getFiles({ prefix, autoPaginate: false, maxResults: 1000, pageToken });
+        for (const f of batch) {
+          scanned++;
+          const rel = f.name.slice(prefix.length);
+          const parts = rel.split('/');
+          parts.slice(0, -1).forEach((seg, i) => {
+            if (seg.toLowerCase().includes(q)) folders.add(prefix + parts.slice(0, i + 1).join('/') + '/');
+          });
+          if (!f.name.endsWith(FOLDER_MARKER) && parts[parts.length - 1].toLowerCase().includes(q)) files.push(publicFile(f));
+        }
+        pageToken = (next && next.pageToken) || undefined;
+      } while (pageToken && scanned < MAX_SEARCH_SCAN && files.length < 500);
+      return { prefix, q, files, folders: [...folders], scanned, nextPageToken: pageToken || null };
+    }],
+
     ['DELETE', '/api/objects', async ({ url }) => {
       const path = objectPath(url.searchParams.get('path'));
       if (path.endsWith('/')) throw new HttpError(400, 'Path must name a file');
+      // Published URLs for earlier paths of this object would break; the caller must say so explicitly.
+      if (aliases && url.searchParams.get('force') !== '1') {
+        const earlier = await aliases.store.listTargeting(path);
+        if (earlier.length) throw new HttpError(409, `Published URLs still reach this image through ${earlier.length} earlier path(s)`, { aliased: earlier.length });
+      }
       const generation = url.searchParams.get('generation');
       await bucket.file(path).delete(generation ? { ifGenerationMatch: generation } : {});
       return { deleted: path };
