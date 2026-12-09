@@ -75,10 +75,15 @@ test('scan detects the real-collection patterns and excludes repository files', 
   assert.deepStrictEqual(names, ['NU：カーニバル', 'Sacred Heart Baptism', 'Transfusions', 'Tusk', 'ZipSeries']);
   const t = detected.series.find((s) => s.name === 'Transfusions');
   assert.deepStrictEqual(t.chapters.map((c) => c.number).sort((a, b) => a - b), [1, 11.5, 12]);
-  const plan = uploadPlan(detected);
+  const plan = uploadPlan(detected, 'extracted');
   assert.ok(plan.files.includes('Tusk/cover.jpg'));
   assert.ok(!plan.files.some((p) => /details\.json|\.noxml|Thumbs\.db|\.gitattributes/.test(p)));
   assert.strictEqual(plan.archives.length, 1);
+  // Native mode (default): the archive is uploaded intact as a document instead.
+  const native = uploadPlan(detected);
+  assert.strictEqual(native.archives.length, 0);
+  assert.strictEqual(native.documents.length, 1);
+  assert.ok(native.files.includes(native.documents[0]));
 });
 
 test('upload preserves paths and bytes, resumes, skips unchanged files and never overwrites', async () => {
@@ -88,7 +93,7 @@ test('upload preserves paths and bytes, resumes, skips unchanged files and never
   const stateFile = path.join(root, '..', `state-${path.basename(root)}.json`);
   const state = await new StateFile(stateFile).load();
   const log = () => {};
-  const first = await upload(root, { bucket, state, log, concurrency: 3 });
+  const first = await upload(root, { bucket, state, log, concurrency: 3, mode: 'extracted' });
   assert.strictEqual(first.stats.failed, 0, JSON.stringify(state.data.failed));
   assert.ok(gcs.objects.has('manga/NU：カーニバル/Chapter 001/001.jpg'));
   assert.ok(gcs.objects.has('manga/Sacred Heart Baptism/01.jpg'));
@@ -100,14 +105,14 @@ test('upload preserves paths and bytes, resumes, skips unchanged files and never
   // A second run uploads nothing and reuses cached checksums.
   const state2 = await new StateFile(stateFile).load();
   const uploadsBefore = gcs.calls.filter(([m]) => m === 'POST').length;
-  const second = await upload(root, { bucket, state: state2, log });
+  const second = await upload(root, { bucket, state: state2, log, mode: 'extracted' });
   assert.strictEqual(gcs.calls.filter(([m]) => m === 'POST').length, uploadsBefore);
   assert.strictEqual(second.stats.done, 0);
   assert.ok(second.stats.skipped >= 8);
 
   // A different file at an existing path is reported, not overwritten.
   await fs.writeFile(path.join(root, 'Tusk/cover.jpg'), JPEG('changed cover'));
-  const third = await upload(root, { bucket, state: state2, log });
+  const third = await upload(root, { bucket, state: state2, log, mode: 'extracted' });
   assert.strictEqual(third.stats.conflicts[0], 'manga/Tusk/cover.jpg');
   assert.deepStrictEqual(gcs.objects.get('manga/Tusk/cover.jpg').data, JPEG('cover'));
 });
@@ -117,7 +122,7 @@ test('json builds new series, migrates existing JSON and reports ambiguity witho
   const gcs = fakeGcs();
   const bucket = new Bucket('kanashii-images', { fetchImpl: gcs.fetchImpl, tokenSource: async () => 'token' });
   const state = await new StateFile(path.join(root, '..', `s-${path.basename(root)}.json`)).load();
-  await upload(root, { bucket, state, log: () => {} });
+  await upload(root, { bucket, state, log: () => {}, mode: 'extracted' });
   const existingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'facaccimo-json-'));
   const existing = {
     title: 'Transfusions',
@@ -140,4 +145,21 @@ test('json builds new series, migrates existing JSON and reports ambiguity witho
   assert.strictEqual(tusk.author, 'BloodingHeart');
   assert.strictEqual(tusk.title, 'Tusk AU');
   assert.strictEqual(JSON.parse(await fs.readFile(path.join(existingDir, 'Transfusions.json'), 'utf8')).chapters[1].groups.G[0], existing.chapters[1].groups.G[0]);
+});
+
+test('native mode uploads archives intact and indexes each unchanged document once', async () => {
+  const root = await fixture();
+  const gcs = fakeGcs({});
+  const bucket = new Bucket('kanashii-images', { fetchImpl: gcs.fetchImpl, tokenSource: async () => 'token' });
+  const state = await new StateFile(path.join(root, '..', `native-${path.basename(root)}.json`)).load();
+  const indexed = [];
+  const indexer = { index: async (name) => { indexed.push(name); return { id: 'AbCdEfGhIjKlMnOp', pageCount: 2, status: 'ready', warnings: [] }; } };
+  const r = await upload(root, { bucket, state, log: () => {}, indexer });
+  assert.strictEqual(r.stats.failed, 0, JSON.stringify(state.data.failed));
+  const zip = [...gcs.objects.keys()].find((k) => /^manga\/ZipSeries\/.*\.(zip|cbz)$/i.test(k));
+  assert.ok(zip, 'archive stored intact');
+  assert.ok(!gcs.objects.has('manga/ZipSeries/Chapter 2/02.jpg'), 'nothing extracted');
+  assert.deepStrictEqual(indexed, [zip]);
+  await upload(root, { bucket, state, log: () => {}, indexer });
+  assert.strictEqual(indexed.length, 1);
 });

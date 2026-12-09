@@ -32,7 +32,13 @@ npm run migrate -- upload "$env:USERPROFILE\Documents\GitHub\manga" --bucket kan
 - Objects are stored at `manga/<path relative to the collection>`; never `manga/manga/`.
 - Every upload sends its MD5; Cloud Storage rejects corrupted bytes. `ifGenerationMatch=0` means an existing object is never overwritten: a different file at the same path is reported as a conflict.
 - Progress, speed and ETA are printed every 2 seconds. Checksums and finished files are checkpointed in `facaccimo-upload-state.json`. If the run stops (Ctrl+C, network, expired token), run the same command again: unchanged files are not re-hashed and stored files are skipped.
-- ZIP/CBZ chapters are extracted with the same size, ratio and path-traversal limits as the browser.
+- `--mode native` (default): ZIP, CBZ, RAR, CBR, 7Z, CB7 and PDF files are uploaded intact and then indexed with
+  the backend's own indexer (bytes are read from the local file, which is checked by MD5 against the stored object).
+  The document record is written to Firestore with your own `gcloud` login (no key file); `--project` defaults to
+  `facaccimo-and-imgs`. An unchanged, already indexed document is not indexed again. `build-json` turns indexed
+  documents into chapters whose pages are `/doc/<id>/<page>` URLs (pass the same `--state` file).
+- `--mode extracted`: ZIP/CBZ chapters are extracted with the same size, ratio and path-traversal limits as the
+  browser; other document types stay native.
 
 ## 3. Series JSON
 

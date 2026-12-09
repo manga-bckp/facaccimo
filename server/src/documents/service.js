@@ -107,7 +107,7 @@ function createDocuments({ bucket, store, limits, config, log = console, sniffIm
     if (!fresh && hit && hit.until > Date.now()) return hit.value;
     const r = await store.get(id);
     if (!r || r.status === 'deleted') throw new DocumentError('Not found', 404);
-    const manifest = r.status === 'ready' ? await store.getManifest(id) : [];
+    const manifest = r.status === 'ready' ? (await store.getManifest(id)).slice(0, r.pageCount) : [];
     const value = { ...r, manifest };
     records.set(id, { value, until: Date.now() + RECORD_TTL_MS });
     if (records.size > 2000) records.delete(records.keys().next().value);
