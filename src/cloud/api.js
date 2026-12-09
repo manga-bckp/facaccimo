@@ -51,5 +51,5 @@ export const cloudApi = {
   aliases: (path) => cloudRequest('/api/aliases', { query: { path } }),
   resolveAliases: (paths) => cloudRequest('/api/aliases/resolve', { method: 'POST', body: { paths } }),
   createFolder: (path) => cloudRequest('/api/folders', { method: 'POST', body: { path } }),
-  search: (prefix, q, pageToken) => cloudRequest('/api/search', { query: { prefix, q, pageToken } }),
+  search: (prefix, q, pageToken, opts = {}) => cloudRequest('/api/search', { query: { prefix, q, pageToken }, signal: opts.signal }),
 };

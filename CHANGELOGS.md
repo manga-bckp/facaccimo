@@ -1,5 +1,7 @@
 # Changelog
 
+12.09.2026 — Rebuild storage browser with virtualized grid, cached thumbnails, recursive search, destination picker, conflict policies, folder uploads and ZIP downloads (src/pages/StorageBrowser.vue, src/cloud/thumbs.js, src/cloud/transfer.js, src/cloud/zipDownload.js, src/cloud/api.js)
+12.09.2026 — Add resumable operation checkpoints stored with the account (src/cloud/operations.js)
 12.09.2026 — Add deny-all Firestore rules for backend-only collections (firestore.rules, firebase.json)
 12.09.2026 — Add empty-folder markers and paginated recursive storage search (server/src/app.js, src/cloud/api.js)
 12.09.2026 — Keep published image URLs working after moves with single-hop Firestore aliases and verified copy-alias-delete moves (server/src/aliases.js, server/src/app.js, server/src/index.js, src/cloud/api.js)
