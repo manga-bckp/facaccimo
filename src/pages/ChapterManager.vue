@@ -3,13 +3,19 @@
   <div>
     <CloudImagePicker v-if="coverPicker" single :start="'manga/' + (series.title || name.replace(/\.json$/i, '')) + '/'"
                       @close="coverPicker = false" @pick="(urls) => { series.cover = urls[0]; coverPicker = false; }"/>
+    <MetadataReview v-if="review" :title="review.title" :provider="review.provider" :fields="review.fields" :chapters="review.chapters"
+                    @close="review = null" @apply="applyReview"/>
     <!-- MangaBaka modal -->
-    <div v-if="isSearching" class="modal-overlay" role="dialog" aria-modal="true" @click.self="isSearching = false">
+    <div v-if="isSearching" class="modal-overlay" role="dialog" aria-modal="true" @click.self="closeMangaBaka">
       <div class="modal-card">
         <header class="modal-card-head">
-          <p class="modal-card-title">MangaBaka · {{ mbQuery }}<span v-if="mbTotal" class="mb-total"> ({{ mbTotal }} total)</span></p>
+          <p class="modal-card-title">MangaBaka<span v-if="mbTotal" class="mb-total"> ({{ mbTotal }} total)</span></p>
         </header>
         <section class="modal-card-body">
+          <div class="search-row">
+            <input class="input" v-model="mbQuery" placeholder="Title, alternative title, MangaBaka URL or ID" aria-label="MangaBaka search" @keyup.enter="searchMangaBaka">
+            <button class="btn-primary" @click="searchMangaBaka">Search</button>
+          </div>
           <p v-if="mbLoading" class="mb-muted">Loading…</p>
           <template v-else>
             <p v-if="mbResults.length === 0" class="mb-muted">No matches found.</p>
@@ -21,7 +27,7 @@
           </template>
         </section>
         <footer class="modal-card-foot">
-          <button class="btn-cancel" @click="isSearching = false">Cancel</button>
+          <button class="btn-cancel" @click="closeMangaBaka">Cancel</button>
         </footer>
       </div>
     </div>
@@ -30,9 +36,13 @@
     <div v-if="isCoverSearching" class="modal-overlay" role="dialog" aria-modal="true" @click.self="closeCoverSearch">
       <div class="modal-card">
         <header class="modal-card-head">
-          <p class="modal-card-title">MangaDex {{ mdMode === 'chapters' ? 'chapters' : 'covers' }} · {{ mdQuery }}</p>
+          <p class="modal-card-title">MangaDex {{ { chapters: 'chapter titles and volumes', cover: 'covers', metadata: 'metadata' }[mdMode] }}</p>
         </header>
         <section class="modal-card-body">
+          <div class="search-row">
+            <input class="input" v-model="mdQuery" placeholder="Title, alternative title, MangaDex URL or ID" aria-label="MangaDex search" @keyup.enter="searchMangaDex">
+            <button class="btn-primary" @click="searchMangaDex">Search</button>
+          </div>
           <p v-if="mdLoading" class="mb-muted">Loading…</p>
           <template v-else>
             <p v-if="mdResults.length === 0" class="mb-muted">No matches found.</p>
@@ -80,6 +90,7 @@
               Overview
             </p>
             <div class="buttons">
+              <button class="btn-primary" @click="openMangaDex('metadata')">MangaDex metadata</button>
               <button class="btn-primary" @click="openMangaBaka">
                 Fetch metadata
               </button>
@@ -209,6 +220,8 @@ import MangaBaka from "@/model/MangaBaka";
 import MangaDex from "@/model/MangaDex";
 import CorsProxy from "@/CorsProxy";
 import CloudImagePicker from "@/components/CloudImagePicker";
+import MetadataReview from "@/components/MetadataReview";
+import { proposeSeriesFields, applySeriesFields, proposeChapterMeta, applyChapterMeta, normalizeChapterNumber, parseMetadataQuery } from "@/collection/metadataMerge";
 import { deploymentMode } from "@/cloud/auth";
 
 // Guard against a typo in the batch range locking up the tab.
@@ -220,11 +233,12 @@ const EMPTY_GROUPS = { "": [""] };
 
 export default {
   name: 'ChapterManager',
-  components: { CloudImagePicker },
+  components: { CloudImagePicker, MetadataReview },
   data: function () {
     return {
       cloud: deploymentMode === 'cloud',
       coverPicker: false,
+      review: null,
       checkedRows: [],
       isSearching: false,
       mbLoading: false,
@@ -264,130 +278,162 @@ export default {
   },
   methods: {
     openMangaBaka() {
-      if (this.mbLoading) return;
       const query = this.seriesQuery();
-      if (!query) {
-        this.$message.warning('Set a title first');
-        return;
-      }
       this.mbQuery = query;
       this.mbResults = [];
       this.mbTotal = 0;
       this.isSearching = true;
-      this.mbLoading = true;
-      MangaBaka.search(query)
-          .then(({ results, total }) => {
-            this.mbResults = results;
-            this.mbTotal = total;
-          })
-          .catch(error => {
-            this.$message.error('MangaBaka search failed: ' + error.message);
-          })
-          .then(() => {
-            this.mbLoading = false;
-          });
+      if (query) this.searchMangaBaka();
     },
-    pickMangaBaka(result) {
+    closeMangaBaka() {
+      if (this.metaAbort) this.metaAbort.abort();
+      this.isSearching = false;
+      this.mbLoading = false;
+    },
+    newMetaRequest() {
+      if (this.metaAbort) this.metaAbort.abort();
+      this.metaAbort = new AbortController();
+      return this.metaAbort.signal;
+    },
+    async searchMangaBaka() {
+      const q = parseMetadataQuery(this.mbQuery);
+      if (!q.id && !q.query) return;
+      const signal = this.newMetaRequest();
+      if (q.provider === 'mangadex') {
+        this.closeMangaBaka();
+        this.mdQuery = this.mbQuery;
+        this.mdMode = 'metadata';
+        this.isCoverSearching = true;
+        return this.searchMangaDex();
+      }
+      if (q.id) return this.pickMangaBaka({ id: q.id });
       this.mbLoading = true;
-      MangaBaka.getSeries(result.id)
-          .then(series => {
-            const title = MangaBaka.title(series);
-            if (title) {
-              this.series.title = title;
+      try {
+        const { results, total } = await MangaBaka.search(q.query, 10, 1, signal);
+        this.mbResults = results;
+        this.mbTotal = total;
+      } catch (error) {
+        if (error.name !== 'AbortError') this.$message.error(error.message);
+      } finally {
+        if (!signal.aborted) this.mbLoading = false;
+      }
+    },
+    async pickMangaBaka(result) {
+      const signal = this.newMetaRequest();
+      this.mbLoading = true;
+      try {
+        const data = MangaBaka.toImport(await MangaBaka.getSeries(result.id, signal));
+        this.openFieldReview('MangaBaka', data);
+        this.isSearching = false;
+      } catch (error) {
+        if (error.name !== 'AbortError') this.$message.error('Could not load series: ' + error.message);
+      } finally {
+        if (!signal.aborted) this.mbLoading = false;
+      }
+    },
+    openFieldReview(provider, data) {
+      const fields = proposeSeriesFields(this.series, data, provider);
+      if (!fields.length) return this.$message.warning(provider + ' has no metadata for this series');
+      this.review = { title: 'Import metadata from ' + provider, provider, fields, chapters: null };
+    },
+    async applyReview({ addMissing }) {
+      const r = this.review;
+      this.review = null;
+      if (r.fields) {
+        applySeriesFields(this.series, r.fields);
+        const n = r.fields.filter((f) => f.selected && !f.same).length;
+        if (n) this.$emit('dirty');
+        this.$message.success(n + ' field(s) imported from ' + r.provider);
+      }
+      if (r.chapters) {
+        const changed = applyChapterMeta(this.series.chapters, r.chapters.rows);
+        let added = 0;
+        if (addMissing) {
+          for (const key of r.chapters.unmatched) {
+            const src = r.chapters.source.find((c) => normalizeChapterNumber(c.number) === key);
+            if (src && !this.series.chapters[src.number]) {
+              this.series.chapters[src.number] = new Chapter(src.title, src.volume, src.lastUpdated, EMPTY_GROUPS);
+              added++;
             }
-            const artists = (series.artists || []).join(', ');
-            if (artists) {
-              this.series.artist = artists;
-            }
-            const authors = (series.authors || []).join(', ');
-            if (authors) {
-              this.series.author = authors;
-            }
-            if (!this.series.description) {
-              this.series.description = MangaBaka.applyMeta(series.description, MangaBaka.tags(series), series.status);
-            }
-            this.isSearching = false;
-            this.$message.success('Metadata imported from MangaBaka!');
-          })
-          .catch(error => {
-            this.$message.error('Could not load series: ' + error.message);
-          })
-          .then(() => {
-            this.mbLoading = false;
-          });
+          }
+        }
+        if (changed || added) this.$emit('dirty');
+        this.$message.success(changed + ' title/volume change(s)' + (added ? ', ' + added + ' chapter(s) created' : ''));
+      }
     },
     openMangaDex(mode) {
       this.mdMode = mode || 'cover';
-      Object.values(this.mdCoverUrls).forEach(url => URL.revokeObjectURL(url));
-      this.mdCoverUrls = {};
-      const query = this.seriesQuery();
-      if (!query) {
-        this.$message.warning('Set a title first');
-        return;
-      }
-      this.mdQuery = query;
+      this.revokeCoverUrls();
+      this.mdQuery = this.seriesQuery();
       this.mdResults = [];
       this.isCoverSearching = true;
+      if (this.mdQuery) this.searchMangaDex();
+    },
+    async searchMangaDex() {
+      const q = parseMetadataQuery(this.mdQuery);
+      if (!q.id && !q.query) return;
+      const signal = this.newMetaRequest();
+      if (q.provider === 'mangadex') return this.pickMangaDexCover({ id: q.id, title: q.id, coverUrl: null });
       this.mdLoading = true;
-      MangaDex.search(query)
-          .then(results => {
-            this.mdResults = results;
-            if (this.mdMode === 'cover') {
-              results.forEach(result => {
-                if (!result.coverUrl) return;
-                CorsProxy.get(result.coverUrl, { 'User-Agent': 'facaccimo/1.0 (local tool)' })
-                    .then(response => {
-                      if (!response.ok) throw new Error('HTTP ' + response.status);
-                      return response.blob();
-                    })
-                    .then(blob => {
-                      const url = URL.createObjectURL(blob);
-                      if (!this.isCoverSearching) {
-                        URL.revokeObjectURL(url);
-                        return;
-                      }
-                      this.mdCoverUrls[result.id] = url;
-                    })
-                    .catch(() => { /* leave placeholder */ });
-              });
-            }
-          })
-          .catch(error => {
-            this.$message.error('MangaDex search failed: ' + error.message);
-          })
-          .then(() => {
-            this.mdLoading = false;
+      this.revokeCoverUrls();
+      try {
+        const results = await MangaDex.search(q.query, 10, signal);
+        this.mdResults = results;
+        if (this.mdMode === 'cover') {
+          results.forEach(result => {
+            if (!result.coverUrl) return;
+            CorsProxy.get(result.coverUrl, { 'User-Agent': 'facaccimo/1.0 (local tool)' })
+                .then(response => {
+                  if (!response.ok) throw new Error('HTTP ' + response.status);
+                  return response.blob();
+                })
+                .then(blob => {
+                  const url = URL.createObjectURL(blob);
+                  if (!this.isCoverSearching || signal.aborted) {
+                    URL.revokeObjectURL(url);
+                    return;
+                  }
+                  this.mdCoverUrls[result.id] = url;
+                })
+                .catch(() => { /* leave placeholder */ });
           });
+        }
+      } catch (error) {
+        if (error.name !== 'AbortError') this.$message.error(error.message);
+      } finally {
+        if (!signal.aborted) this.mdLoading = false;
+      }
     },
     async pickMangaDexCover(result) {
+      const signal = this.newMetaRequest();
+      if (this.mdMode === 'metadata') {
+        this.mdLoading = true;
+        try {
+          this.openFieldReview('MangaDex', MangaDex.toImport(await MangaDex.getSeries(result.id, signal)));
+          this.closeCoverSearch();
+        } catch (error) {
+          if (error.name !== 'AbortError') this.$message.error(error.message);
+        } finally {
+          this.mdLoading = false;
+        }
+        return;
+      }
       if (this.mdMode === 'chapters') {
-        const ok = await this.$confirm({
-          title: 'Fetch chapters',
-          content: 'Fetch chapters from ' + result.title + '? Existing chapters will not be overwritten.',
-          positiveText: 'Fetch'
-        });
-        if (!ok) return;
         this.$emit('loading', 'Fetching chapters from MangaDex');
-        MangaDex.getChapters(result.id)
-            .then(chapters => {
-              let added = 0;
-              for (const ch of chapters) {
-                if (!this.series.chapters[ch.number]) {
-                  this.series.chapters[ch.number] = new Chapter(ch.title, ch.volume, ch.lastUpdated, EMPTY_GROUPS);
-                  added++;
-                }
-              }
-              this.$emit('loaded');
-              this.isCoverSearching = false;
-              this.$message.success(added + ' new chapter(s) added from MangaDex!');
-            })
-            .catch(error => {
-              this.$emit('loaded');
-              this.$message.error('Failed to fetch chapters: ' + error.message);
-            })
-            .finally(() => {
-              this.isCoverSearching = false;
-            });
+        try {
+          const source = await MangaDex.getChapters(result.id, signal, { allReleases: true });
+          const proposal = proposeChapterMeta(this.series.chapters, source);
+          this.closeCoverSearch();
+          if (!proposal.rows.length && !proposal.unmatched.length) {
+            this.$message.warning('MangaDex has no chapter titles or volumes for this series');
+          } else {
+            this.review = { title: 'Chapter titles and volumes from MangaDex · ' + result.title, provider: 'MangaDex', fields: null, chapters: { ...proposal, source } };
+          }
+        } catch (error) {
+          if (error.name !== 'AbortError') this.$message.error('Failed to fetch chapters: ' + error.message);
+        } finally {
+          this.$emit('loaded');
+        }
         return;
       }
       if (!result.coverUrl) {
@@ -627,6 +673,8 @@ export default {
       this.mdCoverUrls = {};
     },
     closeCoverSearch() {
+      if (this.metaAbort) this.metaAbort.abort();
+      this.mdLoading = false;
       this.revokeCoverUrls();
       this.isCoverSearching = false;
     },
@@ -659,4 +707,5 @@ export default {
 
 <style scoped>
   /* ... (keeping existing styles) */
+  .search-row { display: flex; gap: 8px; margin-bottom: 10px; }
 </style>

@@ -1,27 +1,16 @@
-import CorsProxy from '@/CorsProxy';
+import { getJson } from '@/model/metaRequest';
 
 const API = 'https://api.mangabaka.org';
 const WEIGHT_ORDER = { defining: 0, unweighted: 1, incidental: 2 };
 
-function readJson(response) {
-  if (!response.ok) {
-    return response.json().catch(() => ({})).then(body => {
-      const message = body && body.message ? body.message : 'request failed (' + response.status + ')';
-      throw new Error(message);
-    });
-  }
-  return response.json().then(body => (body && typeof body === 'object' ? body : {}));
-}
-
 export default class MangaBaka {
 
-  static search(query, limit = 6, page = 1) {
+  static search(query, limit = 6, page = 1, signal) {
     const safeLimit = Math.max(1, Math.min(100, Number(limit) || 6));
     const safePage = Math.max(1, Number(page) || 1);
     const url = API + '/v2/series/search?q=' + encodeURIComponent(query) +
         '&limit=' + safeLimit + '&page=' + safePage;
-    return CorsProxy.get(url)
-        .then(readJson)
+    return getJson('MangaBaka', url, { signal })
         .then(body => ({
           results: (Array.isArray(body.data) ? body.data : []).map(item => MangaBaka.toSummary(item)),
           total: (body.pagination && typeof body.pagination.count === 'number')
@@ -29,10 +18,33 @@ export default class MangaBaka {
         }));
   }
 
-  static getSeries(id) {
-    return CorsProxy.get(API + '/v2/series/' + encodeURIComponent(id) + '?schema=full')
-        .then(readJson)
-        .then(body => body.data);
+  static getSeries(id, signal) {
+    return getJson('MangaBaka', API + '/v2/series/' + encodeURIComponent(id) + '?schema=full', { signal })
+        .then(body => {
+          if (!body || !body.data) throw new Error('MangaBaka: series not found');
+          return body.data;
+        });
+  }
+
+  // Everything MangaBaka knows, in the shape the field review expects.
+  static toImport(series) {
+    const main = MangaBaka.title(series);
+    const titles = (Array.isArray(series.titles) ? series.titles : []).map(t => t && t.title).filter(t => typeof t === 'string' && t && t !== main);
+    const cover = series.cover || {};
+    const coverUrl = (cover.raw && cover.raw.url) || (cover.x350 && (cover.x350.x3 || cover.x350.x2 || cover.x350.x1)) || '';
+    const list = v => (Array.isArray(v) ? v.map(x => (x && typeof x === 'object' ? x.name : x)).filter(x => typeof x === 'string' && x) : []);
+    return {
+      title: main,
+      altTitles: [...new Set(titles)],
+      description: typeof series.description === 'string' ? series.description.trim() : '',
+      author: list(series.authors).join(', '),
+      artist: list(series.artists).join(', '),
+      status: series.status || '',
+      genres: list(series.genres),
+      tags: MangaBaka.tags(series),
+      cover: coverUrl,
+      ids: series.id ? { mangabaka: String(series.id) } : {}
+    };
   }
 
   static toSummary(item) {

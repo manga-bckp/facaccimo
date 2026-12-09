@@ -1,5 +1,8 @@
 # Changelog
 
+12.09.2026 — Review MangaBaka and MangaDex metadata field by field, review chapter titles and volumes with ambiguous-release choices, and search by title, URL or ID (src/collection/metadataMerge.js, src/components/MetadataReview.vue, src/pages/ChapterManager.vue, src/model/MangaBaka.js, src/model/MangaDex.js)
+12.09.2026 — Cache, deduplicate, retry and cancel metadata provider requests (src/model/metaRequest.js, src/model/MangaBaka.js, src/model/MangaDex.js)
+12.09.2026 — Keep unknown series JSON properties when loading and saving (src/model/Series.js)
 12.09.2026 — Add cloud images to the chapter editor and covers: pick, upload, insert, replace and reorder pages with private previews, and keep unfinished page edits in drafts (src/components/CloudImagePicker.vue, src/collection/pageList.js, src/pages/ChapterEditor.vue, src/pages/ChapterManager.vue, src/App.vue)
 12.09.2026 — Checkpoint imports and migrations with saved corrections, resume them from a recovery page, and report publish results (src/pages/CollectionImport.vue, src/pages/RecoveryPage.vue, src/App.vue)
 12.09.2026 — Autosave unpublished series and chapter edits to the account and offer to restore them (src/cloud/seriesDraft.js, src/App.vue)

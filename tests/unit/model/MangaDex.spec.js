@@ -1,5 +1,9 @@
 import MangaDex from '@/model/MangaDex';
 import CorsProxy from '@/CorsProxy';
+import { clearMetaCache, retryOptions } from '@/model/metaRequest';
+
+retryOptions.baseMs = 0;
+beforeEach(() => clearMetaCache());
 
 jest.mock('@/CorsProxy', () => ({
   __esModule: true,
@@ -78,7 +82,7 @@ describe('MangaDex', () => {
 
     it('throws on non-ok response', async () => {
       CorsProxy.get.mockResolvedValue({ ok: false, status: 404 });
-      await expect(MangaDex.search('q')).rejects.toThrow('Search failed (404)');
+      await expect(MangaDex.search('q')).rejects.toThrow('MangaDex: not found');
     });
   });
 
@@ -133,8 +137,8 @@ describe('MangaDex', () => {
 
     it('skips invalid entries and handles empty/!ok/error paths', async () => {
       // !ok
-      CorsProxy.get.mockResolvedValueOnce({ ok: false, status: 500 });
-      await expect(MangaDex.getChapters('x')).rejects.toThrow('Failed to fetch chapters (500)');
+      CorsProxy.get.mockResolvedValue({ ok: false, status: 500 });
+      await expect(MangaDex.getChapters('x')).rejects.toThrow('MangaDex: request failed (500)');
     });
 
     it('returns empty when no valid chapters', async () => {

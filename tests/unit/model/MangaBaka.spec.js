@@ -1,5 +1,9 @@
 import MangaBaka from '@/model/MangaBaka';
 import CorsProxy from '@/CorsProxy';
+import { clearMetaCache, retryOptions } from '@/model/metaRequest';
+
+retryOptions.baseMs = 0;
+beforeEach(() => clearMetaCache());
 
 jest.mock('@/CorsProxy', () => ({
   __esModule: true,
