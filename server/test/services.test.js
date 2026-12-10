@@ -173,6 +173,26 @@ test('GitHub credential management', async (t) => {
     assert.strictEqual((await req('/git/kana-shii/local-manga.git/info/refs?service=git-upload-pack', { token: 'other' })).status, 403);
   });
 
+  await t.test('a valid replacement is stored server-side and survives new sessions', async () => {
+    const r = await req('/api/github/credential', { method: 'PUT', body: { username: 'kana-shii', pat: NEW_PAT } });
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual((await store.read()).pat, NEW_PAT);
+    // Another browser or a cleared browser has nothing locally: the owner token alone restores it.
+    const status = await (await req('/api/github/status')).json();
+    assert.deepStrictEqual([status.saved, status.valid, status.login], [true, true, 'kana-shii']);
+  });
+
+  await t.test('a revoked or expired token is reported, not returned, and kept until replaced', async () => {
+    const saved = await store.read();
+    await store.write({ ...saved, pat: 'ghp_' + 'r'.repeat(36) });
+    const text = await (await req('/api/github/status')).text();
+    const status = JSON.parse(text);
+    assert.deepStrictEqual([status.saved, status.valid], [true, false]);
+    assert.ok(status.error && !text.includes('r'.repeat(36)));
+    assert.strictEqual((await req('/api/github/repos')).status >= 400, true);
+    await store.write(saved);
+  });
+
   await t.test('removal clears the token', async () => {
     await req('/api/github/credential', { method: 'DELETE' });
     assert.strictEqual(await store.read(), null);

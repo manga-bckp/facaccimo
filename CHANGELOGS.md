@@ -1,5 +1,6 @@
 # Changelog
 
+12.09.2026 — Test GitHub token replacement, restoration from a fresh browser and revoked-token reporting (server/test/services.test.js)
 12.09.2026 — Update Firebase and gRPC dependencies to versions without known high-severity advisories (package-lock.json)
 12.09.2026 — Re-check every reference source right before cleanup deletes anything, and treat a truncated document listing as incomplete coverage (src/pages/MaintenancePage.vue, server/src/app.js)
 12.09.2026 — Add an on-demand storage sync that finds new, re-uploaded, changed, missing and failed archives and PDFs from listing metadata and indexes new ones (server/src/documents/service.js, server/src/app.js, server/test/documents.test.js, src/pages/MaintenancePage.vue, src/cloud/api.js)
