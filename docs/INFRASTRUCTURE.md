@@ -149,7 +149,7 @@ Then check the deployment:
 
 ```bash
 URL=$(gcloud run services describe facaccimo-backend --region=$REGION --format='value(status.url)')
-curl -s $URL/healthz                       # {"ok":true}
+curl -s $URL/health                        # {"ok":true,...} (Cloud Run reserves /healthz)
 curl -s -o /dev/null -w '%{http_code}\n' $URL/api/me   # 401
 curl -s -o /dev/null -w '%{http_code}\n' $URL/img/manga/none.jpg   # 401
 ```
@@ -157,6 +157,8 @@ curl -s -o /dev/null -w '%{http_code}\n' $URL/img/manga/none.jpg   # 401
 Put `$URL` in `VUE_APP_BACKEND_URL` in `.env.production.local`.
 
 ## 8. Deploy the frontend (modify)
+
+After this first manual setup, releases are automated: see `docs/DEPLOYMENT.md`.
 
 ```bash
 npm ci && npm run build
@@ -223,7 +225,7 @@ been run yet.
 5. Leave `PERSISTENT_PAGE_CACHE` unset at first (memory cache only; no extra storage cost).
    Enable expiry of Discord delivery records (keeps that collection small; TTL deletion is free within quota):
    `gcloud firestore fields ttls update expiresAt --collection-group=discordDeliveries --enable-ttl --project facaccimo-and-imgs`
-6. `curl -s https://<backend>/healthz` → 200.
+6. `curl -s https://<backend>/health` → 200 (not `/healthz`, which Cloud Run reserves).
 7. `curl -s -o /dev/null -w '%{http_code}' https://<backend>/doc/AAAAAAAAAAAAAAAA/1` → 401 (no key).
 8. Deploy the frontend: `npm ci && npm run build && firebase deploy --only hosting:facaccimo-and-imgs-52763`.
 9. Install userscript 1.1.0 from `integrations/cubari-userscript/`; key stays in Tampermonkey.

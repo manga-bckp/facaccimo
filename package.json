@@ -13,7 +13,7 @@
     "test:server": "npm --prefix server test",
     "deploy:hosting": "npm run build && npx firebase-tools deploy --only hosting --project facaccimo-and-imgs",
     "migrate": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tools/facaccimo-cli.mjs",
-    "test:cli": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test tools/test/cli.test.mjs",
+    "test:cli": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test tools/test/cli.test.mjs tools/test/smoke.test.mjs",
     "bench": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tools/bench.mjs"
   },
   "dependencies": {
