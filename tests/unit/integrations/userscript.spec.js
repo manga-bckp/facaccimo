@@ -125,6 +125,8 @@ describe('Cubari userscript', () => {
       },
     });
     const imgs = [];
+    let clock = Date.now();
+    const now = jest.spyOn(Date, 'now').mockImplementation(() => (clock += 11000)); // pages read over time
     for (let i = 0; i < 205; i++) {
       const img = new Image();
       img.src = `${GW}/img/manga/A/${i}.jpg`;
@@ -132,6 +134,7 @@ describe('Cubari userscript', () => {
       if (i % 50 === 0 || i === 204) await flush();
     }
     for (let i = 0; i < 10 && !imgs[204].src.startsWith('blob:'); i++) await flush();
+    now.mockRestore();
     expect(imgs[204].src).toMatch(/^blob:test\//);
     expect(revoked).toBe(5);
   }, 20000);

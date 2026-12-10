@@ -97,16 +97,40 @@ describe('Cubari userscript', () => {
     shown.src = `${GW}/doc/${ID}/1`;
     await tick();
     const shownUrl = shown.src;
+    let clock = Date.now();
+    const now = jest.spyOn(Date, 'now').mockImplementation(() => clock);
     for (let n = 2; n <= 8; n++) {
+      clock += 11000; // a reader moving on, page after page
       const img = new Image();
       img.src = `${GW}/doc/${ID}/${n}`;
       await tick();
     }
+    now.mockRestore();
     expect(revoked).not.toContain(shownUrl);
     expect(revoked.length).toBeGreaterThanOrEqual(4); // at most ~3 pages kept besides the shown one
     window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }));
     expect(revoked).not.toContain(shownUrl);
     window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: false }));
     expect(revoked).toContain(shownUrl);
+  });
+
+  it('never revokes a page just downloaded, even when every other cached page is on screen', async () => {
+    revoked.length = 0;
+    document.body.innerHTML = '';
+    load({ size: 12 * 1048576, cacheMb: 32 });
+    const shown = [];
+    for (let n = 1; n <= 3; n++) {
+      const img = document.createElement('img');
+      document.body.appendChild(img);
+      img.src = `${GW}/doc/${ID}/${n}`;
+      await tick();
+      shown.push(img);
+    }
+    const next = new Image();
+    next.src = `${GW}/doc/${ID}/4`; // over budget; all older pages are displayed
+    await tick();
+    expect(next.src).toMatch(/^blob:/);
+    expect(revoked).not.toContain(next.src);
+    expect(shown.some((i) => revoked.includes(i.src))).toBe(false);
   });
 });

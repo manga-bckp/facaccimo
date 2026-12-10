@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Facaccimo private images for Cubari
 // @namespace    facaccimo
-// @version      1.2.0
+// @version      1.2.1
 // @description  Loads private Facaccimo images and archive/PDF pages on cubari.moe. The access key is stored in Tampermonkey, never in this file.
 // @match        https://cubari.moe/*
 // @run-at       document-start
@@ -21,6 +21,7 @@
 
   const page = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   const MAX_BLOB_URLS = 200;
+  const RECENT_MS = 10000;
   // Memory budget for downloaded pages (Tampermonkey value 'cacheMb', 32–1024).
   const CACHE_BYTES = Math.min(1024, Math.max(32, Number(GM_getValue('cacheMb', 192)) || 192)) * 1048576;
   const SIGN_BATCH_MS = 25;
@@ -209,7 +210,8 @@
     const used = inUse();
     for (const [path, e] of [...blobUrls]) {
       if (cachedBytes <= CACHE_BYTES && blobUrls.size <= MAX_BLOB_URLS) break;
-      if (!used.has(e.url)) drop(path);
+      // Pages just handed to the reader may not be attached to an image yet.
+      if (!used.has(e.url) && Date.now() - e.at > RECENT_MS) drop(path);
     }
   }
 
@@ -217,6 +219,7 @@
     const hit = blobUrls.get(path);
     if (hit) {
       blobUrls.delete(path);
+      hit.at = Date.now();
       blobUrls.set(path, hit);
       return Promise.resolve(hit.url);
     }
@@ -224,7 +227,7 @@
     const p = getWithRetry(path)
       .then((r) => {
         if (r.status !== 200) throw new Error('Gateway answered ' + r.status);
-        const e = { url: URL.createObjectURL(r.response), bytes: (r.response && r.response.size) || 0 };
+        const e = { url: URL.createObjectURL(r.response), bytes: (r.response && r.response.size) || 0, at: Date.now() };
         blobUrls.set(path, e);
         cachedBytes += e.bytes;
         evict();

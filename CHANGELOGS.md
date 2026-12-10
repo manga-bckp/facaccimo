@@ -1,5 +1,6 @@
 # Changelog
 
+12.09.2026 — Keep pages handed to Cubari in the last 10 seconds out of userscript cache eviction, so a freshly downloaded page is never released before it is shown (integrations/cubari-userscript/, tests/unit/integrations/, docs/PROGRESS.md)
 12.09.2026 — Document the CLI trust boundary, Discord record expiry, 8 new acceptance items, the reconciled collection inventory, cost estimate and the requirement-by-requirement audit (docs/CLI.md, docs/INFRASTRUCTURE.md, docs/ACCEPTANCE.md, docs/PROGRESS.md)
 12.09.2026 — Test GitHub token replacement, restoration from a fresh browser and revoked-token reporting (server/test/services.test.js)
 12.09.2026 — Update Firebase and gRPC dependencies to versions without known high-severity advisories (package-lock.json)
