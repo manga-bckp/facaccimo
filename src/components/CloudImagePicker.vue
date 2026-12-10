@@ -63,6 +63,7 @@
 </template>
 
 <script>
+import { parseSelection } from '@/collection/pageMapping';
 import { markRaw } from 'vue';
 import { cloudApi, gatewayUrl, documentPageUrl, documentPagePreview } from '@/cloud/api';
 import { naturalCompare } from '@/collection/detect';
@@ -203,16 +204,14 @@ export default {
       return Array.from({ length: Math.max(0, b - a + 1) }, (_, i) => a + i);
     },
     // "1-5, 8, 10-" → page numbers within 1..max, in the order written.
+    // Shared selection syntax: "1-5, 8, 10-", with "!" to exclude.
     parseRange(text, max) {
-      const out = [];
-      for (const part of String(text).split(',')) {
-        const m = /^\s*(\d+)?\s*(-)?\s*(\d+)?\s*$/.exec(part);
-        if (!m || (!m[1] && !m[3])) continue;
-        const a = Number(m[1] || 1);
-        const b = m[2] ? Number(m[3] || max) : a;
-        for (let n = Math.max(1, a); n <= Math.min(max, b); n++) out.push(n);
+      try {
+        return parseSelection(text, max);
+      } catch (e) {
+        this.$message.error(e.message);
+        return [];
       }
-      return [...new Set(out)];
     },
     async openDocument(f) {
       this.docEpoch++;

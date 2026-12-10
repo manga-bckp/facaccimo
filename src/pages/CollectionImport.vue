@@ -87,6 +87,7 @@
                 <td>{{ a.volume }}</td><td>{{ a.title }}</td><td></td>
                 <td><code>{{ a.path }}</code></td><td>archive</td>
                 <td class="help" v-if="modeFor(a) === 'native'">Stored intact; pages served from <code>{{ a.path }}</code><span v-if="docs[a.path]"> · {{ docs[a.path].status === 'ready' ? docs[a.path].pageCount + ' pages' : docs[a.path].error || docs[a.path].status }}</span>
+                  <button v-if="docs[a.path] && docs[a.path].status === 'ready'" class="btn-cancel" @click="mapping = { series: s, archive: a }">Pages…{{ a.mapping ? ' (adjusted)' : '' }}</button>
                   <select v-model="a.mode" class="input inline" :aria-label="'Storage mode for ' + a.path"><option :value="undefined">Default</option><option value="native">Native</option><option value="extracted">Extract</option></select></td>
                 <td class="help" v-else>Extracted to <code>{{ archiveFolder(a) }}/</code><span v-if="modeFor(a) === 'server-extracted'"> by the backend<span v-if="docs[a.path]"> · {{ docs[a.path].extracted ? docs[a.path].extracted + ' pages' : docs[a.path].error || docs[a.path].status }}</span></span>
                   <select v-model="a.mode" class="input inline" :aria-label="'Storage mode for ' + a.path"><option :value="undefined">Default</option><option value="native">Native</option><option value="extracted">Extract</option></select></td>
@@ -170,6 +171,14 @@
       </table>
       <button v-if="migrations.length" class="btn-success" :disabled="!migrations.some((m) => m.include)" @click="applyMigration">Commit and push selected</button>
     </div></div></div>
+    <div v-if="mapping" class="mapper-overlay" role="dialog" aria-modal="true" :aria-label="'Pages of ' + mapping.archive.path">
+      <div class="mapper-box">
+        <h4>{{ mapping.archive.path }}</h4>
+        <DocumentMapper :doc="{ id: docs[mapping.archive.path].id, pageCount: docs[mapping.archive.path].pageCount, pages: docs[mapping.archive.path].pages }"
+          :model-value="mapping.archive.mapping" :chapter="{ number: mapping.archive.number, volume: mapping.archive.volume, title: mapping.archive.title }"
+          @update:model-value="(m) => applyMapping(mapping.series, mapping.archive, m)" @cover="(r) => { mapping.series.cover = r; $message.success('Cover set to ' + r); }" @close="mapping = null"/>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -184,6 +193,13 @@ import { cloudApi, backendUrl } from '@/cloud/api';
 import { account, updateSettings } from '@/cloud/settings';
 import GitHubUtils from '@/GitHubUtils';
 import { Operation } from '@/cloud/operations';
+import { chaptersFromMappings, defaultMapping } from '@/collection/pageMapping';
+import DocumentMapper from '@/components/DocumentMapper';
+
+// Chapters with one document's page references removed (empty ones dropped).
+const withoutDocument = (chapters, id) => chapters
+  .map((c) => ({ ...c, pages: c.pages.filter((p) => !p.startsWith(`doc:${id}/`)) }))
+  .filter((c) => c.pages.length || !c.document);
 
 const chapterId = (c) => `${c.folder || '.'}|${c.originalGroup || ''}`;
 
@@ -191,6 +207,7 @@ const PREFIX = 'manga/';
 
 export default {
   name: 'CollectionImport',
+  components: { DocumentMapper },
   props: { existing: { type: Array, default: () => [] }, fs: { type: Object, default: null }, resumeId: { type: String, default: '' } },
   emits: ['close', 'apply'],
   data() {
@@ -204,6 +221,7 @@ export default {
       showExcluded: false,
       policy: uploads.chapterPolicy || 'skip',
       storageMode: uploads.storageMode || 'native',
+      mapping: null,
       keepOriginal: false,
       serverExtracted: new Set(),
       docs: {},
@@ -320,7 +338,7 @@ export default {
             this.docs = { ...this.docs, [a.path]: { id: doc.id, status: doc.status, pageCount: doc.pageCount, warnings: doc.warnings, skipped: doc.skipped.length } };
             const info = parseChapterName(a.path.split('/').pop());
             const folder = this.archiveFolder(a);
-            s.chapters = s.chapters.filter((c) => c.document !== doc.id && c.folder !== folder.slice(s.name.length + 1));
+            s.chapters = withoutDocument(s.chapters, doc.id).filter((c) => c.folder !== folder.slice(s.name.length + 1));
             if (this.modeFor(a) === 'server-extracted') {
               const x = await cloudApi.extractDocument(doc.id, PREFIX + folder);
               x.pages.forEach((p) => this.serverExtracted.add(p));
@@ -333,11 +351,15 @@ export default {
               if (!this.keepOriginal) await cloudApi.remove(objectPath, undefined, true).catch((e) => this.$message.warning(`${a.path}: extracted, but the original could not be removed (${e.message})`));
               continue;
             }
-            s.chapters.push({
-              folder: folder.slice(s.name.length + 1), number: a.number ?? info.number ?? (s.archives.length === 1 && !s.chapters.length ? 1 : null), volume: a.volume || '', title: a.title || '',
-              group: '', kind: 'chapter', include: true, notes: doc.warnings || [], document: doc.id,
-              pages: Array.from({ length: doc.pageCount }, (_, i) => `doc:${doc.id}/${i + 1}`),
-            });
+            this.docs[a.path].pages = doc.pages || [];
+            const fallback = { number: a.number ?? info.number ?? (s.archives.length === 1 && !s.chapters.length ? 1 : null), volume: a.volume || '', title: a.title || '', group: '' };
+            // A saved mapping applies only to the same document with the same pages.
+            if (a.mapping && (a.mapping.documentId !== doc.id || a.mapping.pageCount !== doc.pageCount)) {
+              this.$message.warning(`${a.path}: the document changed since its pages were adjusted; using all pages`);
+              a.mapping = null;
+            }
+            const m = a.mapping || defaultMapping(doc, fallback);
+            s.chapters = chaptersFromMappings([{ ...m, folder: folder.slice(s.name.length + 1), notes: doc.warnings || [] }], s.chapters);
           } catch (e) {
             // The upload stays; indexing can be retried without uploading again.
             this.docs = { ...this.docs, [a.path]: { status: 'failed', error: e.message } };
@@ -420,7 +442,8 @@ export default {
           include: s.include,
           target: s.target,
           chapters: Object.fromEntries(s.chapters.filter((c) => c.originalGroup !== undefined).map((c) => [chapterId(c), { include: c.include, number: c.number, volume: c.volume, title: c.title, group: c.group }])),
-          archives: Object.fromEntries(s.archives.map((a) => [a.path, { include: a.include, number: a.number }])),
+          cover: s.cover,
+          archives: Object.fromEntries(s.archives.map((a) => [a.path, { include: a.include, number: a.number, mode: a.mode, mapping: a.mapping || null }])),
         };
       }
       return out;
@@ -431,12 +454,21 @@ export default {
         const c = saved[s.name];
         if (!c) continue;
         Object.assign(s, { include: c.include, target: c.target });
+        if (c.cover) s.cover = c.cover;
         for (const ch of s.chapters) Object.assign(ch, (c.chapters || {})[chapterId(ch)] || {});
         for (const a of s.archives) Object.assign(a, (c.archives || {})[a.path] || {});
         missing += Object.keys(c.chapters || {}).filter((k) => !s.chapters.some((ch) => chapterId(ch) === k)).length;
       }
       const absent = Object.keys(saved).filter((n) => !result.series.some((s) => s.name === n));
       if (missing || absent.length) this.$message.warning(`Some saved decisions did not match this folder: ${absent.length} series and ${missing} chapters are missing.`);
+    },
+    // Rebuilds the chapters of one document from an edited mapping and saves it.
+    applyMapping(s, a, mapping) {
+      const doc = this.docs[a.path];
+      a.mapping = mapping;
+      s.chapters = chaptersFromMappings([{ ...mapping, folder: this.archiveFolder(a).slice(s.name.length + 1), notes: doc.warnings || [] }], withoutDocument(s.chapters, mapping.documentId));
+      this.mapping = null;
+      this.checkpoint({ context: { ...((this.op && this.op.state.context) || {}), corrections: this.corrections() } });
     },
     checkpoint(patch) {
       if (this.op) this.op.update(patch);
@@ -497,7 +529,7 @@ export default {
       this.queue = markRaw(queue);
       const tasks = [];
       for (const s of this.plan.series.filter((x) => x.include)) {
-        if (s.cover) tasks.push({ path: PREFIX + s.cover, file: this.files.get(s.cover), size: this.files.get(s.cover).size, label: `${s.name} cover` });
+        if (s.cover && !s.cover.startsWith('doc:')) tasks.push({ path: PREFIX + s.cover, file: this.files.get(s.cover), size: this.files.get(s.cover).size, label: `${s.name} cover` });
         for (const a of s.archives.filter((x) => x.include && this.modeFor(x) !== 'extracted')) {
           tasks.push({ path: PREFIX + a.path, file: this.files.get(a.path), size: this.files.get(a.path).size, label: `${s.name} ${a.path.split('/').pop()}` });
         }
@@ -684,4 +716,6 @@ tr.review { background: rgba(212, 167, 44, 0.08); }
 .is-warning { color: var(--warning, #d4a72c); }
 .is-danger { color: var(--danger, #e5484d); }
 .resume { border: 1px solid var(--accent, #5e6ad2); border-radius: 6px; padding: 8px; margin-bottom: 8px; }
+.mapper-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.6); z-index: 50; overflow: auto; padding: 24px; }
+.mapper-box { background: var(--surface, #111); padding: 16px; border-radius: 8px; max-width: 1200px; margin: 0 auto; }
 </style>
