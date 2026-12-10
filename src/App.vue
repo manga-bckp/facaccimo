@@ -43,14 +43,16 @@
                    @delete="deleteSeries" @show="showUrl"/>
     <ChapterManager v-if="page === CHAPTER_MANAGER_PAGE" ref="manager" :name="fileName" :series="selectedSeries"
                     @discard="discardSeries" @save="saveSeries" @chapter="goToChapter"
-                    @loading="displayLoader" @loaded="finishLoader" @dirty="markSeriesDirty"/>
-    <CollectionImport v-if="page === IMPORT_PAGE" :key="resumeOperationId" :resume-id="resumeOperationId" :existing="series" :fs="fs" @close="page = SERIES_MANAGER_PAGE" @apply="applySeriesFiles"/>
-    <StorageBrowser v-if="page === STORAGE_PAGE" :key="storagePrefix" :series="series" :start-prefix="storagePrefix" @close="page = SERIES_MANAGER_PAGE"/>
+                    @loading="displayLoader" @loaded="finishLoader" @dirty="markSeriesDirty" @open-storage="openStorage(seriesFolder, fileName)"/>
+    <CollectionImport v-if="page === IMPORT_PAGE" :key="resumeOperationId + importKey" :resume-id="resumeOperationId" :preset="importPreset" :existing="series" :fs="fs"
+                      @close="closeImport" @apply="applySeriesFiles" @open-series="goToSeries"/>
+    <StorageBrowser v-if="page === STORAGE_PAGE" :key="storagePrefix + storageSeries" :series="series" :start-prefix="storagePrefix" :series-name="storageSeries"
+                    @close="closeStorage" @assign="assignFromStorage" @open-series="goToSeries"/>
     <RecoveryPage v-if="page === RECOVERY_PAGE" @close="page = SERIES_MANAGER_PAGE" @open-series="goToSeries"
                   @resume-import="resumeImport" @resume-migration="resumeImport"/>
     <MaintenancePage v-if="page === MAINTENANCE_PAGE" :series="series" :repo-name="repoName" @close="page = SERIES_MANAGER_PAGE"/>
     <ChapterEditor v-if="page === CHAPTER_EDITOR_PAGE" :chapterKey="chapterKey" :chapter="chapter"
-                   :series-folder="seriesFolder" :working="restoredWorking" @working="onChapterWorking" @open-storage="openStorage"
+                   :series-folder="seriesFolder" :working="restoredWorking" @working="onChapterWorking" @open-storage="openStorage($event, fileName)"
                    @discard="discardChapter" @save="saveChapter" @loading="displayLoader"
                    @loaded="finishLoader"/>
   </div>
@@ -69,6 +71,8 @@ import CorsProxy from "@/CorsProxy";
 import CloudAccount from "@/components/CloudAccount";
 import CloudConnect from "@/pages/CloudConnect";
 import CollectionImport from "@/pages/CollectionImport";
+import { seriesFolder } from "@/collection/destination";
+import { gatewayUrl } from "@/cloud/api";
 import StorageBrowser from "@/pages/StorageBrowser";
 import MaintenancePage from "@/pages/MaintenancePage";
 import RecoveryPage from "@/pages/RecoveryPage";
@@ -108,10 +112,12 @@ export default {
     draftLabel() {
       return { unsaved: 'Draft: unsaved changes', saving: 'Draft: saving…', saved: 'Draft saved to your account', failed: 'Draft: not saved', conflict: 'Draft: changed in another browser' }[this.draftStatus] || '';
     },
-    // Storage folder suggested for the open series: its own name under manga/.
+    // The open series' storage folder: the one saved in its JSON, else where its
+    // pages already are, else its title. Shared with Import and the Storage Browser.
     seriesFolder() {
-      const title = (this.selectedSeries && this.selectedSeries.title) || (this.fileName || '').replace(/\.json$/i, '');
-      return 'manga/' + (title ? title.replace(/[\\/]/g, ' ').trim() + '/' : '');
+      const entry = this.series.find((s) => s.name === this.fileName);
+      const title = (this.selectedSeries && this.selectedSeries.title) || '';
+      return 'manga/' + seriesFolder(entry && entry.data, this.fileName, title);
     },
     pageTitle() {
       if (this.page === SERIES_MANAGER_PAGE) {
@@ -584,9 +590,36 @@ export default {
       // diff against, so it must stay "dirty" until saved or discarded.
       if (this.originalSeries !== null) this.dirty = false;
     },
-    openStorage(prefix = 'manga/') {
+    openStorage(prefix = 'manga/', seriesName = '') {
       this.storagePrefix = prefix;
+      this.storageSeries = typeof seriesName === 'string' ? seriesName : '';
       this.page = STORAGE_PAGE;
+    },
+    closeStorage() {
+      this.page = this.storageSeries && this.fileName === this.storageSeries ? CHAPTER_MANAGER_PAGE : SERIES_MANAGER_PAGE;
+    },
+    // Upload-and-assign and cloud file assignment run through Import, so every
+    // entry point shares detection, destinations, checks and publishing.
+    assignFromStorage(preset) {
+      if (preset.cover) return this.setCoverFromStorage(preset.cover);
+      this.importPreset = preset;
+      this.importKey++;
+      this.resumeOperationId = '';
+      this.page = IMPORT_PAGE;
+    },
+    // Sets a stored image as the cover of a series as an unsaved edit (kept as a
+    // draft), reviewed and published with the series' own Save.
+    async setCoverFromStorage({ target, path }) {
+      if (this.fileName !== target || this.page !== CHAPTER_MANAGER_PAGE) await this.goToSeries(target);
+      if (this.fileName !== target || !this.selectedSeries) return;
+      this.selectedSeries.cover = gatewayUrl(path);
+      this.markSeriesDirty();
+      this.queueDraft();
+      this.$message.success('Cover set; save the series to publish it');
+    },
+    closeImport() {
+      this.importPreset = null;
+      this.page = SERIES_MANAGER_PAGE;
     },
     // Commits imported or migrated series files together; nothing is reported as
     // saved unless the push succeeded.
@@ -945,6 +978,9 @@ export default {
     return {
       mode: deploymentMode,
       storagePrefix: 'manga/',
+      storageSeries: '',
+      importPreset: null,
+      importKey: 0,
       IMPORT_PAGE,
       STORAGE_PAGE,
       MAINTENANCE_PAGE,

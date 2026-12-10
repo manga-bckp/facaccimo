@@ -73,3 +73,10 @@ something to hand to others. It does not bypass the backend's rules for document
 
 Do not run the CLI and a browser import on the same folder at the same time: each could index the same new
 file under a different ID.
+
+## Single manga folders
+
+`scan`, `upload` and `json` accept a collection folder or a single manga folder. A folder whose
+subfolders are all chapters or volumes is read as one manga and stored under its own name
+(`manga/<manga>/<chapter>/…`), exactly as Import folders does. Use `--as collection` or
+`--as series` to override detection.

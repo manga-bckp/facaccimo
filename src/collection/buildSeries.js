@@ -1,3 +1,4 @@
+import { rememberFolder } from './destination.js';
 import { gatewayUrl, documentPageUrl, parseDocumentRef } from './migrate.js';
 import { chapterKey } from './detect.js';
 
@@ -158,6 +159,12 @@ export function buildImportResults(seriesList, { existing, taken, details = () =
     const r = byName.get(name);
     const built = buildSeriesJson(s, { ...opts, existing: r.json, details: details(s) });
     r.json = built.json;
+    // Remember where the series lives when all its new files are in one folder,
+    // unless the JSON already names one: renaming the title never moves files.
+    const own = s.chapters.filter((c) => c.include !== false).flatMap((c) => c.pages).filter((p) => !String(p).startsWith('doc:'));
+    if (own.length && own.every((p) => p.startsWith(s.storagePrefix)) && !(r.json.facaccimo && r.json.facaccimo.storageFolder) && r.rows.length + built.rows.length && built.rows.some((x) => x.state !== 'incomplete')) {
+      rememberFolder(r.json, s.storagePrefix);
+    }
     r.rows.push(...built.rows);
     r.sources.push(s.name);
     r.report = r.report ? Object.fromEntries(Object.keys(built.report).map((k) => [k, [...r.report[k], ...built.report[k]]])) : built.report;

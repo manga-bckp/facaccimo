@@ -125,6 +125,19 @@ export function selectionKind(entries) {
   return [...children].every(looksLikeChapterFolder) ? 'series' : 'collection';
 }
 
+// True when a single selected folder could reasonably be read either way:
+// some subfolders look like chapters and others do not, or images sit next to
+// subfolders. The importer then asks instead of guessing.
+export function selectionAmbiguous(entries) {
+  const firsts = new Set(entries.map((e) => e.path.split('/')[0]));
+  if (firsts.size !== 1) return false;
+  const children = [...new Set(entries.map((e) => e.path.split('/')).filter((p) => p.length >= 3).map((p) => p[1]))];
+  if (!children.length) return false;
+  const chapterLike = children.filter(looksLikeChapterFolder).length;
+  const looseImages = entries.some((e) => e.path.split('/').length === 2 && IMAGE_EXTENSIONS.has(extensionOf(e.path)) && !/^(cover|folder|poster)\./i.test(e.path.split('/')[1]));
+  return (chapterLike > 0 && chapterLike < children.length) || looseImages;
+}
+
 // Strips the selected folder's own name so choosing ".../manga" does not
 // produce manga/manga/... in storage. A selected series folder keeps its name.
 // as: 'auto' | 'collection' | 'series'

@@ -86,7 +86,7 @@ describe('folder import: existing chapters', () => {
     expect(r.json.chapters['1'].groups).toEqual({ '': expect.any(Array) });
     expect(groupOf(r.json, 1)).toHaveLength(40);
     expect(r.json.chapters['3']).toEqual(NPC.chapters['3']);
-    expect(r.json.facaccimo).toEqual(NPC.facaccimo);
+    expect(r.json.facaccimo).toEqual({ ...NPC.facaccimo, storageFolder: 'NPC/' });
     expect(r.json.title).toBe(NPC.title);
   });
 

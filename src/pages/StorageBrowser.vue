@@ -1,75 +1,148 @@
 <template>
-  <div class="section storage">
-    <div class="toolbar">
-      <button class="btn-cancel" :disabled="!history.length" aria-label="Back" @click="back">←</button>
-      <button class="btn-cancel" :disabled="!forward.length" aria-label="Forward" @click="fwd">→</button>
-      <nav class="crumbs" aria-label="Folder path">
-        <a v-for="(c, i) in crumbs" :key="c.prefix" href="#" @click.prevent="open(c.prefix)">{{ c.label }}<span v-if="i < crumbs.length - 1"> / </span></a>
-      </nav>
-      <button class="btn-cancel" @click="$emit('close')">Back to series</button>
-    </div>
-
-    <div class="toolbar">
+  <div class="section storage explorer" @click="menu = null" @keydown="onKey" tabindex="-1">
+    <div class="bar">
+      <button class="icon" :disabled="!history.length" title="Back" aria-label="Back" @click="back">←</button>
+      <button class="icon" :disabled="!forward.length" title="Forward" aria-label="Forward" @click="fwd">→</button>
+      <button class="icon" :disabled="prefix === ROOT" title="Up" aria-label="Up" @click="open(parentOf(prefix))">↑</button>
+      <button class="icon" title="Refresh" aria-label="Refresh" @click="reload">⟳</button>
+      <div class="path" @dblclick="editPath">
+        <input v-if="pathEdit !== null" ref="pathInput" v-model="pathEdit" class="input path-input" aria-label="Path" @keyup.enter="goPath" @keyup.esc="pathEdit = null" @blur="pathEdit = null">
+        <nav v-else class="crumbs" aria-label="Folder path">
+          <a v-for="c in crumbs" :key="c.prefix" href="#" @click.prevent="open(c.prefix)">{{ c.label }}</a>
+          <button class="icon small" title="Edit path" aria-label="Edit path" @click.stop="editPath">✎</button>
+        </nav>
+      </div>
       <input class="input search" v-model="query" placeholder="Search" aria-label="Search" @keyup.enter="runSearch">
-      <select class="input" v-model="scope" aria-label="Search scope">
+      <select class="input compact" v-model="scope" aria-label="Search scope">
         <option value="folder">This folder</option>
-        <option value="recursive">This folder and subfolders</option>
+        <option value="recursive">Subfolders</option>
         <option value="all">Whole collection</option>
       </select>
-      <button v-if="scope !== 'folder'" class="btn-primary" :disabled="!query || searching" @click="runSearch">Search</button>
       <button v-if="searching" class="btn-cancel" @click="cancelSearch">Stop</button>
-      <button v-if="searchInfo && !searching" class="btn-cancel" @click="reload">Clear search</button>
-      <select class="input" v-model="sort" aria-label="Sort">
+      <button v-else-if="searchInfo" class="btn-cancel" @click="reload">Clear</button>
+      <div class="seg" role="group" aria-label="View">
+        <button v-for="v in VIEWS" :key="v.id" :class="{ on: view === v.id }" :title="v.label" :aria-label="v.label" @click="view = v.id">{{ v.icon }}</button>
+      </div>
+      <select class="input compact" v-model="sort" aria-label="Sort">
         <option value="name">Name</option><option value="size">Size</option><option value="updated">Updated</option>
       </select>
-      <label class="btn-cancel file-btn">Upload files<input type="file" multiple accept="image/*,.zip,.cbz,.rar,.cbr,.7z,.cb7,.pdf" hidden @change="uploadPicked($event, false)"></label>
-      <label class="btn-cancel file-btn">Upload folder<input type="file" webkitdirectory multiple hidden @change="uploadPicked($event, true)"></label>
-      <select class="input" v-model="uploadPolicy" aria-label="When an uploaded file exists">
-        <option value="ask">Ask on conflicts</option><option value="skip">Skip existing</option><option value="replace">Replace existing</option><option value="keepBoth">Keep both</option>
+      <button class="btn-cancel" @click="$emit('close')">{{ seriesName ? 'Back to series' : 'Close' }}</button>
+    </div>
+
+    <div class="bar">
+      <select class="input compact" v-model="uploadMode" aria-label="Upload mode">
+        <option value="assign">Upload and assign to series</option>
+        <option value="files">Upload files only</option>
       </select>
+      <label class="btn-primary file-btn">Upload folder<input type="file" webkitdirectory multiple hidden @change="uploadPicked($event, true)"></label>
+      <label class="btn-cancel file-btn">Upload files<input type="file" multiple accept="image/*,.zip,.cbz,.rar,.cbr,.7z,.cb7,.pdf" hidden @change="uploadPicked($event, false)"></label>
+      <select v-if="uploadMode === 'files'" class="input compact" v-model="uploadPolicy" aria-label="When an uploaded file exists">
+        <option value="ask">Ask on conflicts</option><option value="skip">Skip conflicting files</option><option value="replace">Replace conflicting files</option><option value="keepBoth">Keep both</option>
+      </select>
+      <span v-if="uploadMode === 'files'" class="help">Identical files already stored are reused, never uploaded twice.</span>
       <button class="btn-cancel" @click="newFolder">New folder</button>
-      <button class="btn-cancel" @click="downloadFolder(prefix)">Download folder (ZIP)</button>
+      <button class="btn-cancel" :disabled="!clipboard" @click="paste">Paste{{ clipboard ? ` (${clipboard.paths.length})` : '' }}</button>
+      <button class="btn-cancel" @click="downloadFolder(prefix)">Download folder</button>
+    </div>
+
+    <div v-if="seriesName" class="series-bar">
+      <b>{{ seriesName }}</b> · storage folder <code>{{ seriesPrefix }}</code>
+      <template v-if="seriesInfo"> · {{ seriesInfo.populated }} of {{ seriesInfo.total }} chapters have pages<template v-if="seriesInfo.empty.length">, empty: {{ seriesInfo.empty.slice(0, 12).join(', ') }}{{ seriesInfo.empty.length > 12 ? '…' : '' }}</template></template>
+      <button class="btn-cancel" @click="open(seriesPrefix)">Open folder</button>
+      <button class="btn-primary" @click="assign(seriesName, [prefix], 'skip')">Detect and assign all chapters here</button>
+      <button class="btn-cancel" @click="$emit('open-series', seriesName)">Chapter manager</button>
     </div>
 
     <p v-if="error" class="help is-danger">{{ error }}</p>
-    <p v-if="loading" role="status">Loading… {{ files.length }} files</p>
     <p v-if="searchInfo" class="help" role="status">{{ searchInfo }}</p>
 
-    <div v-if="selected.size" class="toolbar selection">
-      <b>{{ selected.size }} selected</b>
-      <button class="btn-cancel" @click="copyText('url')">Copy gateway URLs</button>
-      <button class="btn-cancel" @click="copyText('path')">Copy paths</button>
-      <button class="btn-cancel" @click="downloadSelected">Download</button>
-      <button class="btn-cancel" @click="startTransfer('copy')">Copy to…</button>
-      <button class="btn-cancel" @click="startTransfer('move')">Move to…</button>
-      <button class="btn-cancel" :disabled="selected.size !== 1" @click="renameSelected">Rename</button>
-      <label class="btn-cancel file-btn" :class="{ disabled: selectedFiles.length !== 1 }">Replace image<input type="file" accept="image/*" hidden :disabled="selectedFiles.length !== 1" @change="replaceSelected"></label>
-      <button class="btn-danger" @click="deleteSelected">Delete</button>
-      <button class="btn-cancel" @click="selected = new Set()">Clear</button>
-    </div>
-    <p v-if="progress" role="status">{{ progress }} <button v-if="abort" class="btn-cancel" @click="abort.abort()">Cancel</button></p>
+    <div class="body" :class="{ dropping }" @dragover.prevent="dropping = true" @dragleave.self="dropping = false" @drop.prevent="onDrop">
+      <aside class="tree" aria-label="Folders">
+        <div v-for="n in treeRows" :key="n.prefix" class="node" :class="{ cur: n.prefix === prefix }" :style="{ paddingLeft: 6 + n.depth * 14 + 'px' }">
+          <button class="twisty" :aria-label="(tree[n.prefix] && tree[n.prefix].open ? 'Collapse ' : 'Expand ') + n.label" @click.stop="toggleNode(n.prefix)">{{ tree[n.prefix] && tree[n.prefix].open ? '▾' : '▸' }}</button>
+          <a href="#" :title="n.prefix" @click.prevent="open(n.prefix)">{{ n.label }}</a>
+        </div>
+      </aside>
 
-    <ul class="folders">
-      <li v-for="f in shownFolders" :key="f" :class="{ sel: selected.has(f) }">
-        <input type="checkbox" :checked="selected.has(f)" :aria-label="'Select ' + f" @change="toggle(f, { ctrlKey: true })">
-        <a href="#" @click.prevent="open(f)">📁 {{ folderLabel(f) }}</a>
-        <span v-if="refsFor(f).length" class="help">used by {{ refsFor(f).slice(0, 3).join(', ') }}</span>
-      </li>
+      <main class="pane" @contextmenu.prevent="openMenu($event, null)">
+        <div v-if="view === 'details'" class="row head">
+          <span class="c-name">Name</span><span class="c-size">Size</span><span class="c-upd">Updated</span><span class="c-ref">Used by</span><span class="c-flag">Status</span>
+        </div>
+        <div ref="scroller" class="scroll" @scroll="onScroll">
+          <div :style="{ height: totalHeight + 'px', position: 'relative' }">
+            <div v-if="view === 'thumbs'" class="grid" :style="{ transform: `translateY(${firstRow * rowH}px)`, gridTemplateColumns: `repeat(${cols}, 1fr)` }">
+              <figure v-for="e in visibleEntries" :key="e.path" :class="{ sel: selected.has(e.path), cut: isCut(e.path) }"
+                      @click.stop="select(e, $event)" @dblclick="activate(e)" @contextmenu.prevent.stop="openMenu($event, e)">
+                <div v-if="e.folder" class="ph folder">📁</div>
+                <img v-else-if="thumbs[thumbKey(e)]" :src="thumbs[thumbKey(e)]" :alt="name(e.path)" draggable="false">
+                <div v-else class="ph" :class="{ doc: isDoc(e.path) }">{{ isDoc(e.path) ? docType(e.path) : '' }}</div>
+                <figcaption :title="e.path">{{ label(e) }}<br><span class="help">{{ e.folder ? 'folder' : kib(e.size) }}</span>
+                  <span v-for="f in flags(e)" :key="f.t" class="flag" :class="f.c" :title="f.title">{{ f.t }}</span></figcaption>
+              </figure>
+            </div>
+            <div v-else :style="{ transform: `translateY(${firstRow * rowH}px)` }">
+              <div v-for="e in visibleEntries" :key="e.path" class="row" :class="{ sel: selected.has(e.path), cut: isCut(e.path) }"
+                   @click.stop="select(e, $event)" @dblclick="activate(e)" @contextmenu.prevent.stop="openMenu($event, e)">
+                <span class="c-name" :title="e.path">{{ e.folder ? '📁' : isDoc(e.path) ? '📦' : '🖼' }} {{ label(e) }}</span>
+                <template v-if="view === 'details'">
+                  <span class="c-size">{{ e.folder ? '' : kib(e.size) }}</span>
+                  <span class="c-upd">{{ e.updated ? String(e.updated).slice(0, 16).replace('T', ' ') : '' }}</span>
+                  <span class="c-ref help">{{ refsFor(e.path).slice(0, 2).join(', ') }}{{ refsFor(e.path).length > 2 ? '…' : '' }}</span>
+                </template>
+                <span class="c-flag"><span v-for="f in flags(e)" :key="f.t" class="flag" :class="f.c" :title="f.title">{{ f.t }}</span></span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p v-if="loading" role="status" class="help">Loading… {{ files.length }} files</p>
+        <p v-if="!loading && !searching && !folders.length && !files.length" class="help empty">{{ searchInfo ? 'Nothing found.' : 'This folder is empty. Drop files or folders here to upload.' }}</p>
+      </main>
+
+      <aside v-if="previewFile" class="preview" aria-label="Preview">
+        <img v-if="previewUrl" :src="previewUrl" :alt="previewFile.path">
+        <div v-else class="ph" :class="{ doc: isDoc(previewFile.path) }">{{ isDoc(previewFile.path) ? docType(previewFile.path) : '' }}</div>
+        <p class="pv-name">{{ name(previewFile.path) }}</p>
+        <table class="table small"><tbody>
+          <tr><td>Size</td><td>{{ kib(previewFile.size) }}</td></tr>
+          <tr><td>MD5</td><td><code>{{ previewFile.md5 }}</code></td></tr>
+          <tr><td>Used by</td><td><div v-for="r in refsFor(previewFile.path)" :key="r">{{ r }}</div><span v-if="!refsFor(previewFile.path).length">not referenced by loaded series</span></td></tr>
+          <tr v-if="dupCount(previewFile) > 1"><td>Identical here</td><td>{{ dupCount(previewFile) }} copies in this folder</td></tr>
+        </tbody></table>
+        <p><button class="btn-cancel" @click="inspect(previewFile)">Details and earlier paths</button>
+          <button class="btn-cancel" @click="findIdentical(previewFile)">Find identical files</button></p>
+      </aside>
+    </div>
+
+    <footer class="status" role="status">
+      <span>{{ folders.length }} folders · {{ files.length }} files · {{ mib(folderBytes) }}</span>
+      <span v-if="selected.size"> · {{ selected.size }} selected<template v-if="selectedFiles.length"> ({{ mib(selectedBytes) }})</template></span>
+      <span v-if="unreferenced"> · {{ unreferenced }} not used by any loaded series</span>
+      <span v-if="duplicateFiles"> · {{ duplicateFiles }} files identical to another file here</span>
+      <span v-if="progress" class="progress"> · {{ progress }} <button v-if="abort" class="btn-cancel" @click="abort.abort()">Cancel</button></span>
+    </footer>
+    <div v-if="uploadReport" class="report" role="status">
+      <b>Upload:</b> {{ uploadReport.done }} uploaded, {{ uploadReport.reused }} already stored (reused), {{ uploadReport.skipped }} skipped,
+      {{ uploadReport.failed.length }} failed<template v-if="uploadReport.ignored">, {{ uploadReport.ignored }} non-image or system files ignored</template>.
+      <div v-for="f in uploadReport.failed.slice(0, 5)" :key="f.path" class="help is-danger">{{ f.path }}: {{ f.error }}</div>
+      <button class="btn-cancel" @click="uploadReport = null">Dismiss</button>
+    </div>
+
+    <input ref="replaceInput" type="file" accept="image/*" hidden @change="replaceSelected">
+    <ul v-if="menu" class="menu" role="menu" :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @click.stop>
+      <li v-for="(m, i) in menuItems" :key="i" role="menuitem" :class="{ sep: m.sep, disabled: m.disabled }" @click="m.run && !m.disabled && runMenu(m)">{{ m.label }}</li>
     </ul>
 
-    <div ref="scroller" class="grid-scroll" @scroll="onScroll">
-      <div :style="{ height: totalHeight + 'px', position: 'relative' }">
-        <div class="grid" :style="{ transform: `translateY(${firstRow * ROW_H}px)`, gridTemplateColumns: `repeat(${cols}, 1fr)` }">
-          <figure v-for="f in visibleFiles" :key="f.path" :class="{ sel: selected.has(f.path) }" @click="toggle(f.path, $event)" @dblclick="inspect(f)">
-            <img v-if="thumbs[thumbKey(f)]" :src="thumbs[thumbKey(f)]" :alt="name(f.path)" draggable="false">
-            <div v-else class="ph" :class="{ doc: isDoc(f.path) }">{{ isDoc(f.path) ? docType(f.path) : '' }}</div>
-            <figcaption :title="f.path">{{ searchInfo ? f.path.slice(ROOT.length) : name(f.path) }}<br>
-              <span class="help">{{ kib(f.size) }}<template v-if="refsFor(f.path).length"> · {{ refsFor(f.path).length }} refs</template></span></figcaption>
-          </figure>
-        </div>
+    <div v-if="seriesPick" class="modal" role="dialog" aria-modal="true" aria-label="Choose series">
+      <div class="panel">
+        <h4>{{ seriesPick.title }}</h4>
+        <select v-model="seriesPick.target" class="input" aria-label="Series">
+          <option value="">Choose…</option>
+          <option v-for="s in series" :key="s.name" :value="s.name">{{ s.name }}</option>
+        </select>
+        <p><button class="btn-primary" :disabled="!seriesPick.target" @click="seriesPick.done(seriesPick.target)">Continue</button>
+          <button class="btn-cancel" @click="seriesPick = null">Cancel</button></p>
       </div>
     </div>
-    <p v-if="!loading && !searching && !folders.length && !files.length" class="help">{{ searchInfo ? 'Nothing found.' : 'This folder is empty.' }}</p>
 
     <div v-if="picker" class="modal" role="dialog" aria-modal="true" aria-label="Choose destination">
       <div class="panel">
@@ -160,22 +233,42 @@ import { runTransfer, planTransfer, keepBothPath } from '@/cloud/transfer';
 import { downloadZip, zipSink } from '@/cloud/zipDownload';
 import { Operation } from '@/cloud/operations';
 import { account, updateSettings } from '@/cloud/settings';
+import { seriesFolder } from '@/collection/destination';
+import { isPopulated } from '@/collection/buildSeries';
 
 const ROOT = 'manga/';
 const ROW_H = 200;
+const LIST_H = 28;
 const COL_W = 140;
+const VIEWS = [{ id: 'list', label: 'List', icon: '☰' }, { id: 'details', label: 'Details', icon: '▤' }, { id: 'thumbs', label: 'Thumbnails', icon: '▦' }];
 const IMAGE_RE = /\.(jpe?g|png|gif|webp|avif|bmp)$/i;
 const DOC_RE = /\.(zip|cbz|rar|cbr|7z|cb7|pdf)$/i;
 
 export default {
   name: 'StorageBrowser',
-  props: { series: { type: Array, default: () => [] }, startPrefix: { type: String, default: '' } },
-  emits: ['close'],
+  props: {
+    series: { type: Array, default: () => [] },
+    startPrefix: { type: String, default: '' },
+    // The series the browser was opened from, if any (its JSON file name).
+    seriesName: { type: String, default: '' },
+  },
+  emits: ['close', 'assign', 'open-series'],
   data() {
     const prefs = (account.settings && account.settings.storage) || {};
     return {
       ROOT,
-      ROW_H,
+      VIEWS,
+      view: prefs.view || 'thumbs',
+      uploadMode: this.seriesName ? 'assign' : 'files',
+      tree: { [ROOT]: { open: true, children: null } },
+      pathEdit: null,
+      anchor: null,
+      menu: null,
+      clipboard: null,
+      dropping: false,
+      previewUrl: null,
+      seriesPick: null,
+      uploadReport: null,
       prefix: this.startPrefix || prefs.lastPrefix || ROOT,
       history: [],
       forward: [],
@@ -228,6 +321,99 @@ export default {
       }
       return markRaw(map);
     },
+    rowH() {
+      return this.view === 'thumbs' ? ROW_H : LIST_H;
+    },
+    seriesEntry() {
+      return this.series.find((s) => s.name === this.seriesName) || null;
+    },
+    seriesPrefix() {
+      return ROOT + seriesFolder(this.seriesEntry && this.seriesEntry.data, this.seriesName);
+    },
+    seriesInfo() {
+      const chapters = (this.seriesEntry && this.seriesEntry.data && this.seriesEntry.data.chapters) || {};
+      const keys = Object.keys(chapters);
+      const empty = keys.filter((k) => !isPopulated(chapters[k]));
+      return keys.length ? { total: keys.length, populated: keys.length - empty.length, empty } : null;
+    },
+    // Folders first, then files; one list for every view so selection ranges work.
+    entries() {
+      return [...this.shownFolders.map((path) => ({ path, folder: true })), ...this.shownFiles];
+    },
+    treeRows() {
+      const out = [];
+      const walk = (prefix, depth) => {
+        const node = this.tree[prefix];
+        out.push({ prefix, depth, label: prefix === ROOT ? 'manga' : this.name(prefix) });
+        if (node && node.open && node.children) for (const c of node.children) walk(c, depth + 1);
+      };
+      walk(ROOT, 0);
+      return out;
+    },
+    md5Counts() {
+      const m = new Map();
+      for (const f of this.files) if (f.md5) m.set(f.md5 + f.size, (m.get(f.md5 + f.size) || 0) + 1);
+      return m;
+    },
+    duplicateFiles() {
+      return this.files.filter((f) => this.dupCount(f) > 1).length;
+    },
+    unreferenced() {
+      return this.files.filter((f) => IMAGE_RE.test(f.path) && !this.refsFor(f.path).length).length;
+    },
+    folderBytes() {
+      return this.files.reduce((n, f) => n + (f.size || 0), 0);
+    },
+    selectedBytes() {
+      return this.selectedFiles.reduce((n, f) => n + (f.size || 0), 0);
+    },
+    previewFile() {
+      return this.selected.size === 1 ? this.files.find((f) => this.selected.has(f.path)) || null : null;
+    },
+    menuItems() {
+      if (!this.menu) return [];
+      const e = this.menu.entry;
+      const sel = this.selected.size;
+      const one = sel === 1;
+      const folderSel = [...this.selected].filter((p) => p.endsWith('/'));
+      const targets = () => [...this.selected];
+      const items = [];
+      if (e) {
+        items.push({ label: e.folder ? 'Open' : 'Details', run: () => this.activate(e) });
+        if (!e.folder) items.push({ label: 'Find identical files', run: () => this.findIdentical(e) });
+        items.push({ label: 'Show referencing manga and chapters', run: () => this.showRefs(targets()) });
+        items.push({ sep: true, label: '' });
+        if (this.seriesName) {
+          items.push({ label: `Assign to ${this.seriesName}`, run: () => this.assign(this.seriesName, targets(), 'skip') });
+          if (e.folder && one) items.push({ label: 'Detect and assign all chapters', run: () => this.assign(this.seriesName, targets(), 'skip') });
+          items.push({ label: 'Append to existing chapter', run: () => this.assign(this.seriesName, targets(), 'append') });
+          items.push({ label: 'Replace chapter pages', run: () => this.assign(this.seriesName, targets(), 'replace') });
+          if (!e.folder && one && IMAGE_RE.test(e.path)) items.push({ label: 'Set as cover', run: () => this.$emit('assign', { cover: { target: this.seriesName, path: e.path } }) });
+        }
+        items.push({ label: 'Assign to another series…', run: () => this.pickSeries('Assign to which series?', (t) => this.assign(t, targets(), 'skip')) });
+        items.push({ label: 'Assign as chapter…', run: () => this.pickSeries('Add as a chapter of which series?', (t) => this.assign(t, targets(), 'skip')) });
+        items.push({ sep: true, label: '' });
+        items.push({ label: 'Cut', run: () => this.setClipboard('move') });
+        items.push({ label: 'Copy', run: () => this.setClipboard('copy') });
+      }
+      items.push({ label: `Paste${this.clipboard ? ` ${this.clipboard.paths.length} item(s)` : ''}`, disabled: !this.clipboard, run: () => this.paste() });
+      if (e) {
+        items.push({ label: 'Rename', disabled: !one, run: () => this.renameSelected() });
+        if (!e.folder && one && IMAGE_RE.test(e.path)) items.push({ label: 'Replace image…', run: () => this.$refs.replaceInput.click() });
+        items.push({ label: 'Move to…', run: () => this.startTransfer('move') });
+        items.push({ label: 'Copy to…', run: () => this.startTransfer('copy') });
+        items.push({ label: 'Download', run: () => this.downloadSelected() });
+        items.push({ label: 'Copy gateway URLs', disabled: !!folderSel.length, run: () => this.copyText('url') });
+        items.push({ label: 'Copy paths', run: () => this.copyText('path') });
+        items.push({ sep: true, label: '' });
+        items.push({ label: 'Delete', run: () => this.deleteSelected() });
+      } else {
+        items.push({ label: 'New folder', run: () => this.newFolder() });
+        items.push({ label: 'Refresh', run: () => this.reload() });
+        items.push({ label: 'Select all', run: () => { this.selected = new Set(this.entries.map((x) => x.path)); } });
+      }
+      return items;
+    },
     shownFolders() {
       const q = this.scope === 'folder' ? this.query.toLowerCase() : '';
       return this.folders.filter((f) => this.folderLabel(f).toLowerCase().includes(q)).sort(naturalCompare);
@@ -242,18 +428,21 @@ export default {
       return this.files.filter((f) => this.selected.has(f.path));
     },
     cols() {
-      return Math.max(1, Math.floor(this.width / COL_W));
+      return this.view === 'thumbs' ? Math.max(1, Math.floor(this.width / COL_W)) : 1;
     },
     totalHeight() {
-      return Math.ceil(this.shownFiles.length / this.cols) * ROW_H;
+      return Math.ceil(this.entries.length / this.cols) * this.rowH;
     },
     firstRow() {
-      return Math.max(0, Math.floor(this.scrollTop / ROW_H) - 1);
+      return Math.max(0, Math.floor(this.scrollTop / this.rowH) - 1);
     },
     // Only the rows in view (plus one either side) are rendered.
+    visibleEntries() {
+      const rows = Math.ceil(this.viewH / this.rowH) + 2;
+      return this.entries.slice(this.firstRow * this.cols, (this.firstRow + rows) * this.cols);
+    },
     visibleFiles() {
-      const rows = Math.ceil(this.viewH / ROW_H) + 2;
-      return this.shownFiles.slice(this.firstRow * this.cols, (this.firstRow + rows) * this.cols);
+      return this.view === 'thumbs' ? this.visibleEntries.filter((e) => !e.folder) : [];
     },
   },
   watch: {
@@ -271,6 +460,29 @@ export default {
       }
     },
     sort(v) { updateSettings({ storage: { sort: v } }); },
+    view(v) {
+      updateSettings({ storage: { view: v } });
+      this.scrollTop = 0;
+      if (this.$refs.scroller) this.$refs.scroller.scrollTop = 0;
+      this.$nextTick(this.measure);
+    },
+    // One signed preview at a time, for the single selected image.
+    async previewFile(f) {
+      if (this.previewUrl && this.previewOwned) URL.revokeObjectURL(this.previewUrl);
+      this.previewUrl = null;
+      if (!f || !IMAGE_RE.test(f.path)) return;
+      const key = this.thumbKey(f);
+      if (this.thumbs[key]) {
+        this.previewUrl = this.thumbs[key];
+        this.previewOwned = false;
+        return;
+      }
+      try {
+        const { urls } = await cloudApi.sign([f.path]);
+        const blob = await (await fetch(urls[f.path])).blob();
+        if (this.previewFile === f) { this.previewUrl = URL.createObjectURL(blob); this.previewOwned = true; }
+      } catch (e) { /* preview is optional */ }
+    },
     scope(v) { updateSettings({ storage: { scope: v } }); },
     uploadPolicy(v) { updateSettings({ storage: { uploadPolicy: v } }); },
   },
@@ -281,6 +493,7 @@ export default {
     this.measure();
     window.addEventListener('resize', this.measure);
     this.open(this.prefix, false);
+    this.revealInTree(this.prefix);
   },
   beforeUnmount() {
     window.removeEventListener('resize', this.measure);
@@ -288,11 +501,187 @@ export default {
     this.cancelSearch();
     if (this.abort) this.abort.abort();
     if (this.details && this.details.full) URL.revokeObjectURL(this.details.full);
+    if (this.previewUrl && this.previewOwned) URL.revokeObjectURL(this.previewUrl);
   },
   methods: {
     gatewayUrl,
     name: (p) => p.replace(/\/$/, '').split('/').pop(),
     kib: (b) => (b / 1024).toFixed(0) + ' KiB',
+    mib: (b) => (b / 1024 ** 2).toFixed(1) + ' MiB',
+    label(e) {
+      if (e.folder) return this.folderLabel(e.path);
+      return this.searchInfo ? e.path.slice(ROOT.length) : this.name(e.path);
+    },
+    dupCount(f) {
+      return f && f.md5 ? this.md5Counts.get(f.md5 + f.size) || 0 : 0;
+    },
+    // Small status badges: published, unreferenced, duplicate.
+    flags(e) {
+      const out = [];
+      const refs = this.refsFor(e.path).length;
+      if (refs) out.push({ t: e.folder ? 'used' : `${refs}×`, c: 'pub', title: `Used by ${this.refsFor(e.path).slice(0, 5).join(', ')}` });
+      else if (!e.folder && IMAGE_RE.test(e.path)) out.push({ t: '○', c: 'unref', title: 'Not used by any loaded series' });
+      if (!e.folder && this.dupCount(e) > 1) out.push({ t: '≡', c: 'dup', title: `${this.dupCount(e)} identical files in this folder` });
+      return out;
+    },
+    isCut(path) {
+      return !!this.clipboard && this.clipboard.mode === 'move' && this.clipboard.paths.includes(path);
+    },
+    editPath() {
+      this.pathEdit = this.prefix.slice(ROOT.length);
+      this.$nextTick(() => this.$refs.pathInput && this.$refs.pathInput.focus());
+    },
+    goPath() {
+      const parts = (this.pathEdit || '').split('/').map((x) => x.trim()).filter(Boolean);
+      this.pathEdit = null;
+      if (parts.some((x) => x === '.' || x === '..')) return this.$message.error('Invalid path');
+      this.open(ROOT + (parts.length ? parts.join('/') + '/' : ''));
+    },
+    async loadNode(prefix) {
+      const node = this.tree[prefix] || { open: false, children: null };
+      if (node.children) return node;
+      const page = await cloudApi.list(prefix, { limit: 1000 });
+      const next = { ...node, children: page.folders.sort(naturalCompare) };
+      this.tree = { ...this.tree, [prefix]: next };
+      return next;
+    },
+    async toggleNode(prefix) {
+      try {
+        const node = await this.loadNode(prefix);
+        this.tree = { ...this.tree, [prefix]: { ...node, open: !node.open } };
+      } catch (e) {
+        this.error = e.message;
+      }
+    },
+    // Expands the tree down to a folder, loading each level once.
+    async revealInTree(prefix) {
+      const parts = prefix.slice(ROOT.length).split('/').filter(Boolean);
+      let cur = ROOT;
+      try {
+        for (let i = 0; i <= parts.length; i++) {
+          const node = await this.loadNode(cur);
+          this.tree = { ...this.tree, [cur]: { ...node, open: true } };
+          if (i < parts.length) cur += parts[i] + '/';
+        }
+      } catch (e) { /* the tree is a convenience; the pane shows the error */ }
+    },
+    select(e, ev) {
+      const list = this.entries;
+      if (ev.shiftKey && this.anchor) {
+        const a = list.findIndex((x) => x.path === this.anchor);
+        const b = list.findIndex((x) => x.path === e.path);
+        if (a >= 0 && b >= 0) {
+          const range = list.slice(Math.min(a, b), Math.max(a, b) + 1).map((x) => x.path);
+          this.selected = new Set([...(ev.ctrlKey || ev.metaKey ? this.selected : []), ...range]);
+          return;
+        }
+      }
+      this.anchor = e.path;
+      this.toggle(e.path, ev);
+    },
+    activate(e) {
+      if (e.folder) this.open(e.path);
+      else this.inspect(e);
+    },
+    openMenu(ev, e) {
+      if (e && !this.selected.has(e.path)) {
+        this.selected = new Set([e.path]);
+        this.anchor = e.path;
+      }
+      this.menu = { x: Math.min(ev.clientX, window.innerWidth - 260), y: Math.min(ev.clientY, window.innerHeight - 420), entry: e };
+    },
+    runMenu(m) {
+      this.menu = null;
+      m.run();
+    },
+    onKey(ev) {
+      if (ev.target && /INPUT|SELECT|TEXTAREA/.test(ev.target.tagName)) return;
+      const mod = ev.ctrlKey || ev.metaKey;
+      if (mod && ev.key === 'a') { ev.preventDefault(); this.selected = new Set(this.entries.map((x) => x.path)); }
+      else if (mod && ev.key === 'c' && this.selected.size) this.setClipboard('copy');
+      else if (mod && ev.key === 'x' && this.selected.size) this.setClipboard('move');
+      else if (mod && ev.key === 'v' && this.clipboard) this.paste();
+      else if (ev.key === 'Delete' && this.selected.size) this.deleteSelected();
+      else if (ev.key === 'F2' && this.selected.size === 1) this.renameSelected();
+      else if (ev.key === 'Backspace' && this.prefix !== ROOT) this.open(this.parentOf(this.prefix));
+      else if (ev.key === 'Escape') { this.menu = null; this.selected = new Set(); }
+    },
+    setClipboard(mode) {
+      this.clipboard = { mode, paths: [...this.selected], files: this.files.filter((f) => this.selected.has(f.path)) };
+      this.$message.info(`${this.clipboard.paths.length} item(s) ${mode === 'move' ? 'cut' : 'copied'}; open a folder and paste`);
+    },
+    async paste() {
+      const clip = this.clipboard;
+      if (!clip) return;
+      if (clip.paths.some((p) => p.endsWith('/') && this.prefix.startsWith(p))) return this.$message.error('A folder cannot be moved or copied into itself');
+      const groups = [];
+      for (const f of clip.files) groups.push({ root: this.parentOf(f.path), files: [f] });
+      for (const folder of clip.paths.filter((p) => p.endsWith('/'))) groups.push({ root: this.parentOf(folder), files: await this.listAll(folder) });
+      const items = groups.flatMap((g) => planTransfer(g.files, g.root, this.prefix));
+      if (clip.mode === 'move') this.clipboard = null;
+      await this.runOperation(`${clip.mode === 'move' ? 'Move' : 'Copy'} ${items.length} files to ${this.prefix}`, clip.mode, { dest: this.prefix, policy: 'ask' }, items, 'ask');
+    },
+    pickSeries(title, done) {
+      this.seriesPick = { title, target: this.seriesName || '', done: (t) => { this.seriesPick = null; done(t); } };
+    },
+    // Assigns stored files or folders to a series through Import's recovery
+    // path: chapters are detected, previewed and checked there, nothing is uploaded.
+    assign(target, paths, policy) {
+      const folders = paths.filter((p) => p.endsWith('/')).map((p) => p.slice(ROOT.length));
+      const files = this.files.filter((f) => paths.includes(f.path)).map((f) => ({ path: f.path, size: f.size }));
+      if (!folders.length && !files.length) return;
+      this.$emit('assign', { recover: { target, folders, files }, policy });
+    },
+    showRefs(paths) {
+      const refs = [...new Set(paths.flatMap((p) => this.refsFor(p)))];
+      this.$dialog.info({ title: 'Used by', content: refs.length ? refs.slice(0, 60).join('\n') + (refs.length > 60 ? `\n…and ${refs.length - 60} more` : '') : 'Not used by any loaded series (drafts and earlier paths are checked in Details).' });
+    },
+    // Exact matches by stored checksum and size, read from listings only:
+    // nothing is downloaded.
+    async findIdentical(file) {
+      if (!file.md5) return this.$message.warning('This object has no stored checksum');
+      this.cancelSearch();
+      const controller = new AbortController();
+      this.searchAbort = controller;
+      const epoch = ++this.epoch;
+      Object.assign(this, { files: [], folders: [], thumbs: {}, searching: true, selected: new Set(), searchInfo: `Looking for files identical to ${this.name(file.path)}…` });
+      let pageToken;
+      let scanned = 0;
+      try {
+        do {
+          if (controller.signal.aborted) throw new Error('stopped');
+          const page = await cloudApi.list(ROOT, { recursive: '1', limit: 1000, pageToken });
+          if (epoch !== this.epoch) return;
+          scanned += page.files.length;
+          this.files.push(...page.files.filter((f) => f.md5 === file.md5 && f.size === file.size));
+          pageToken = page.nextPageToken;
+          this.searchInfo = `${this.files.length} identical files · ${scanned} objects checked${pageToken ? '…' : ''}`;
+        } while (pageToken);
+      } catch (e) {
+        if (epoch === this.epoch) this.searchInfo += ' — stopped, results are incomplete';
+      } finally {
+        if (epoch === this.epoch) this.searching = false;
+      }
+    },
+    async onDrop(ev) {
+      this.dropping = false;
+      const roots = [...ev.dataTransfer.items].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+      const out = [];
+      const walk = async (entry, prefix) => {
+        if (entry.isFile) {
+          out.push(Object.assign(await new Promise((res, rej) => entry.file(res, rej)), { rel: prefix + entry.name }));
+          return;
+        }
+        const reader = entry.createReader();
+        for (;;) {
+          const batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+          if (!batch.length) break;
+          for (const child of batch) await walk(child, `${prefix}${entry.name}/`);
+        }
+      };
+      for (const r of roots) await walk(r, '');
+      if (out.length) this.uploadFiles(out, roots.some((r) => r.isDirectory));
+    },
     thumbKey(f) {
       return this.loader.key(f);
     },
@@ -641,11 +1030,31 @@ export default {
       this.reload();
     },
 
-    async uploadPicked(e, isFolder) {
-      const picked = [...e.target.files];
+    uploadPicked(e, isFolder) {
+      const picked = [...e.target.files].map((f) => Object.assign(f, { rel: isFolder ? f.webkitRelativePath : f.name }));
       e.target.value = '';
+      this.uploadFiles(picked, isFolder);
+    },
+    // "Upload and assign" hands the files to Import (same detection, storage
+    // folder, duplicate checks, review and publishing as Import folders).
+    uploadFiles(picked, isFolder) {
+      if (this.uploadMode !== 'assign') return this.uploadOnly(picked);
+      const go = (target) => {
+        // Loose files are grouped under a placeholder root, which Import
+        // replaces with the series' storage folder.
+        const items = picked.map((f) => ({ path: isFolder ? f.rel : `upload/${f.rel}`, file: f }));
+        const tops = new Set(items.map((i) => i.path.split('/')[0]));
+        const flat = items.every((i) => i.path.split('/').length === 2);
+        // One picked folder with only files in it is a single chapter.
+        const as = tops.size > 1 ? 'collection' : isFolder && flat ? 'chapter' : 'series';
+        this.$emit('assign', { items, target, as, policy: 'skip' });
+      };
+      if (this.seriesName) go(this.seriesName);
+      else this.pickSeries('Upload and assign to which series?', go);
+    },
+    async uploadOnly(picked) {
       const items = picked
-        .map((f) => ({ path: this.prefix + (isFolder ? f.webkitRelativePath : f.name), file: f, size: f.size }))
+        .map((f) => ({ path: this.prefix + f.rel, file: f, size: f.size }))
         .filter((i) => !i.path.split('/').some((seg) => seg.startsWith('.') || /^(thumbs\.db|desktop\.ini)$/i.test(seg)) && (IMAGE_RE.test(i.path) || DOC_RE.test(i.path)));
       const ignored = picked.length - items.length;
       const index = remoteIndex((prefix, opts) => cloudApi.list(prefix, opts));
@@ -675,8 +1084,17 @@ export default {
       }
       if (conflicts.length) await queue.run();
       const failed = queue.tasks.filter((t) => t.status === STATUS.FAILED);
-      this.progress = (failed.length ? `${failed.length} uploads failed. ` : '') + (ignored ? `${ignored} non-image or system files were not uploaded.` : '');
+      this.progress = '';
+      this.uploadReport = {
+        done: queue.tasks.filter((t) => t.status === STATUS.DONE).length,
+        reused: queue.tasks.filter((t) => t.status === STATUS.SKIPPED && t.note === 'Already uploaded').length,
+        skipped: queue.tasks.filter((t) => t.status === STATUS.SKIPPED && t.note !== 'Already uploaded').length,
+        failed: failed.map((t) => ({ path: t.path, error: t.error })),
+        ignored,
+      };
+      this.tree = { ...this.tree, [this.prefix]: { ...(this.tree[this.prefix] || {}), children: null, open: false } };
       this.reload();
+      this.revealInTree(this.prefix);
     },
 
     async downloadSelected() {
@@ -725,26 +1143,71 @@ export default {
 </script>
 
 <style scoped>
-.toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
-.crumbs { flex: 1; min-width: 200px; }
-.search { max-width: 220px; }
-.file-btn { cursor: pointer; }
-.file-btn.disabled { opacity: 0.5; pointer-events: none; }
-.folders { list-style: none; padding: 0; columns: 2; max-height: 30vh; overflow: auto; }
-.folders.single { columns: 1; }
-.folders li.sel { font-weight: 600; }
-.grid-scroll { height: 65vh; overflow-y: auto; }
-.grid { display: grid; gap: 10px; }
-figure { margin: 0; cursor: pointer; border: 2px solid transparent; border-radius: 6px; padding: 4px; height: 186px; overflow: hidden; }
-figure.sel { border-color: var(--accent, #5e6ad2); }
+.explorer { display: flex; flex-direction: column; gap: 6px; outline: none; }
+.bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.bar .input, .bar button, .bar .file-btn { height: 30px; padding-top: 0; padding-bottom: 0; font-size: 13px; }
+.icon { min-width: 30px; padding: 0 6px; background: transparent; border: 1px solid var(--hair); border-radius: 6px; color: inherit; cursor: pointer; }
+.icon:disabled { opacity: .4; cursor: default; }
+.icon.small { height: 22px !important; min-width: 22px; font-size: 11px; border: none; }
+.path { flex: 1 1 260px; min-width: 200px; border: 1px solid var(--hair); border-radius: 6px; padding: 0 6px; height: 30px; display: flex; align-items: center; overflow: hidden; }
+.path-input { width: 100%; border: none; height: 26px; }
+.crumbs { display: flex; align-items: center; white-space: nowrap; overflow-x: auto; }
+.crumbs a + a::before { content: '›'; margin: 0 6px; opacity: .6; }
+.search { width: 180px; }
+.compact { width: auto; }
+.seg { display: inline-flex; border: 1px solid var(--hair); border-radius: 6px; overflow: hidden; }
+.seg button { border: none; background: transparent; color: inherit; padding: 0 9px; cursor: pointer; }
+.seg button.on { background: var(--accent); color: #fff; }
+.file-btn { cursor: pointer; display: inline-flex; align-items: center; }
+.series-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 6px 8px; border-radius: 6px; background: rgba(94, 106, 210, .12); font-size: 13px; }
+.body { display: flex; height: 68vh; min-height: 320px; border: 1px solid var(--hair); border-radius: 8px; overflow: hidden; }
+.body.dropping { outline: 2px dashed var(--accent); outline-offset: -4px; }
+.tree { width: 220px; min-width: 120px; max-width: 50%; resize: horizontal; overflow: auto; border-right: 1px solid var(--hair); padding: 4px 0; font-size: 13px; }
+.node { display: flex; align-items: center; gap: 2px; white-space: nowrap; height: 24px; }
+.node.cur { background: rgba(94, 106, 210, .18); }
+.node a { color: inherit; overflow: hidden; text-overflow: ellipsis; }
+.twisty { width: 18px; border: none; background: none; color: inherit; cursor: pointer; padding: 0; font-size: 11px; }
+.pane { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
+.scroll { flex: 1; overflow-y: auto; }
+.grid { display: grid; gap: 10px; padding: 8px; }
+figure { margin: 0; cursor: pointer; border: 2px solid transparent; border-radius: 6px; padding: 4px; height: 186px; overflow: hidden; user-select: none; }
+figure.sel, .row.sel { border-color: var(--accent); background: rgba(94, 106, 210, .14); }
+.cut { opacity: .5; }
 figure img, .ph { width: 100%; height: 140px; object-fit: contain; background: rgba(127, 127, 127, 0.1); }
+.ph.folder { display: flex; align-items: center; justify-content: center; font-size: 48px; background: transparent; }
+.ph.doc { display: flex; align-items: center; justify-content: center; font-weight: 700; letter-spacing: .05em; }
 figcaption { font-size: 11px; word-break: break-all; }
+.row { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border: 1px solid transparent; cursor: default; user-select: none; font-size: 13px; white-space: nowrap; }
+.row.head { font-weight: 600; border-bottom: 1px solid var(--hair); }
+.c-name { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.c-size { width: 80px; text-align: right; }
+.c-upd { width: 130px; }
+.c-ref { width: 180px; overflow: hidden; text-overflow: ellipsis; }
+.c-flag { width: 70px; text-align: right; }
+.flag { display: inline-block; font-size: 10px; padding: 0 4px; margin-left: 3px; border-radius: 4px; }
+.flag.pub { background: rgba(46, 160, 67, .25); }
+.flag.unref { opacity: .6; }
+.flag.dup { background: rgba(210, 153, 34, .3); }
+.empty { padding: 16px; }
+.preview { width: 280px; min-width: 180px; max-width: 50%; resize: horizontal; direction: rtl; overflow: auto; border-left: 1px solid var(--hair); padding: 8px; }
+.preview > * { direction: ltr; }
+.preview img, .preview .ph { width: 100%; max-height: 300px; object-fit: contain; }
+.pv-name { font-weight: 600; word-break: break-all; }
+.table.small { font-size: 12px; }
+.status { font-size: 12px; opacity: .85; display: flex; flex-wrap: wrap; gap: 4px; }
+.report { font-size: 13px; padding: 6px 8px; border-radius: 6px; background: rgba(127,127,127,.1); }
+.menu { position: fixed; z-index: 60; list-style: none; margin: 0; padding: 4px 0; min-width: 230px; background: var(--surface-2); border: 1px solid var(--hair); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.35); font-size: 13px; }
+.menu li { padding: 5px 14px; cursor: pointer; }
+.menu li:hover:not(.sep):not(.disabled) { background: rgba(94, 106, 210, .2); }
+.menu li.sep { height: 1px; padding: 0; margin: 4px 0; background: var(--hair); cursor: default; }
+.menu li.disabled { opacity: .45; cursor: default; }
 .modal { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.75); display: flex; align-items: center; justify-content: center; z-index: 50; }
-.panel { background: var(--bg-1, #1b1b1f); padding: 16px; border-radius: 8px; max-width: 560px; width: 92vw; max-height: 90vh; overflow: auto; }
+.panel { background: var(--surface-2); padding: 16px; border-radius: 8px; max-width: 560px; width: 92vw; max-height: 90vh; overflow: auto; }
 .panel.wide { max-width: 1000px; }
 .full { max-width: 100%; max-height: 60vh; display: block; margin: 0 auto 8px; }
 .field.inline { display: flex; gap: 8px; margin: 8px 0; }
+.folders { list-style: none; padding: 0; max-height: 30vh; overflow: auto; }
 .doc-pages { display: flex; gap: 6px; overflow-x: auto; }
 .doc-pages img { height: 140px; }
-.ph.doc { display: flex; align-items: center; justify-content: center; font-weight: 700; letter-spacing: .05em; }
+@media (max-width: 760px) { .tree, .preview { display: none; } }
 </style>

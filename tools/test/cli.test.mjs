@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { zipSync } from 'fflate';
-import { Bucket, StateFile, upload, scan, buildJson, parseArgs, uploadPlan } from '../facaccimo-cli.mjs';
+import { Bucket, StateFile, upload, scan, buildJson, parseArgs, uploadPlan, resolveRoot } from '../facaccimo-cli.mjs';
+import { normalizePaths, detectCollection } from '../../src/collection/detect.js';
 
 const JPEG = (tag) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1]), Buffer.from(tag)]);
 const md5 = (b) => crypto.createHash('md5').update(b).digest('base64');
@@ -205,4 +206,27 @@ test('extracted mode: RAR, 7Z and PDF pages are extracted locally, uploaded and 
   const urls = Object.values(json.chapters).flatMap((ch) => Object.values(ch.groups).flat());
   assert.ok(urls.includes('https://gw.example/img/manga/Mixed/Chapter%201/01.jpg'), JSON.stringify(json.chapters));
   assert.strictEqual(Object.keys(json.chapters).length, 3);
+});
+
+test('a single manga folder keeps its name, and the CLI matches Import folders', async () => {
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'facaccimo-single-'));
+  const title = 'Tensei Mob wa BL-gee no Sekai de Hamerare Kouryakusaremashita!';
+  for (const ch of ['1', '2', '3']) {
+    await fs.mkdir(path.join(parent, title, ch), { recursive: true });
+    await fs.writeFile(path.join(parent, title, ch, '001.webp'), JPEG(`${ch}-1`));
+    await fs.writeFile(path.join(parent, title, ch, '002.webp'), JPEG(`${ch}-2`));
+  }
+  const r = await resolveRoot(path.join(parent, title));
+  assert.deepStrictEqual([r.kind, r.only, r.root], ['series', title, parent]);
+  const { detected, files } = await scan(r.root, { only: r.only });
+  assert.deepStrictEqual(detected.series.map((s) => s.name), [title]);
+  // The browser sees the same files as webkitRelativePath ("<picked folder>/…").
+  const web = detectCollection(normalizePaths(files.map((f) => ({ path: f.path, size: f.size }))));
+  const pagesOf = (d) => d.series.map((s) => [s.storagePrefix, s.chapters.map((c) => [c.number, c.pages])]);
+  assert.deepStrictEqual(pagesOf(detected), pagesOf(web));
+  assert.strictEqual(detected.series[0].chapters[2].pages[0], `${title}/3/001.webp`);
+  // A collection folder is still read as a collection.
+  const c = await resolveRoot(parent);
+  assert.deepStrictEqual([c.kind, c.only], ['collection', '']);
+  assert.strictEqual((await resolveRoot(path.join(parent, title), 'collection')).only, '');
 });

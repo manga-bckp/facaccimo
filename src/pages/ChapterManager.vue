@@ -162,6 +162,7 @@
                 <button class="btn-primary" @click="addNewChapter()">Add new chapter</button>
                 <button class="btn-primary" @click="batchCreateChapters()">Batch create</button>
                 <button class="btn-primary" @click="openTitleImport()">Import titles</button>
+                <button v-if="cloud" class="btn-primary" @click="$emit('open-storage')">Storage folder</button>
               </div>
             <div class="table-wrap">
               <table class="chapter-table">

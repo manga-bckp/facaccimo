@@ -24,7 +24,7 @@ const { pagesFromEntries } = require('../server/src/documents/formats.js');
 const { PdfEngine } = require('../server/src/documents/pdf.js');
 const { normalizeRender } = require('../server/src/documents/service.js');
 import { restDocumentStore } from './firestoreRest.mjs';
-import { parseChapterName } from '../src/collection/detect.js';
+import { parseChapterName, selectionKind } from '../src/collection/detect.js';
 
 const STATE_VERSION = 1;
 const GCS = 'https://storage.googleapis.com';
@@ -43,9 +43,10 @@ export function parseArgs(argv) {
 }
 
 // Lists files under root as forward-slash relative paths, without following links.
-export async function walk(root) {
+// only: list just this subfolder of root (paths keep it as their first segment).
+export async function walk(root, only = '') {
   const out = [];
-  const stack = [''];
+  const stack = [only];
   while (stack.length) {
     const rel = stack.pop();
     const entries = await fsp.readdir(path.join(root, rel), { withFileTypes: true });
@@ -268,9 +269,24 @@ function progress(label, s, started) {
   process.stdout.write(`\r${label}: ${s.done}/${s.total} done, ${s.skipped} unchanged, ${s.failed} failed · ${(s.bytes / 1024 ** 2).toFixed(0)} MiB · ${(rate / 1024 ** 2).toFixed(1)} MiB/s · ETA ${rate ? Math.round(left / rate / 60) : '?'} min   `);
 }
 
-export async function scan(root) {
+// What the given folder is, decided like Import folders does: a single manga
+// (its subfolders are chapters or volumes) is listed from its parent so the
+// manga's own name stays the storage folder, never manga/1/, manga/2/…
+export async function resolveRoot(dir, as = 'auto') {
+  const abs = path.resolve(dir);
+  const entries = [];
+  const base = path.basename(abs);
+  for (const e of await fsp.readdir(abs, { withFileTypes: true })) {
+    if (e.isDirectory()) entries.push({ path: `${base}/${e.name}/_` });
+    else if (e.isFile()) entries.push({ path: `${base}/${e.name}` });
+  }
+  const kind = as === 'auto' ? (entries.length ? selectionKind(entries) : 'collection') : as;
+  return kind === 'series' ? { root: path.dirname(abs), only: base, kind } : { root: abs, only: '', kind };
+}
+
+export async function scan(root, { only = '' } = {}) {
   const t0 = Date.now();
-  const files = await walk(root);
+  const files = await walk(root, only);
   const t1 = Date.now();
   const detected = detectCollection(files.map(({ path: p, size }) => ({ path: p, size })));
   const t2 = Date.now();
@@ -287,8 +303,8 @@ export function summary(detected) {
   };
 }
 
-export async function upload(root, { bucket, prefix = 'manga/', concurrency = 4, state, dryRun = false, mode = 'native', keepOriginal = false, render, indexer = null, log = console.log }) {
-  const { files, detected } = await scan(root);
+export async function upload(root, { only = '', bucket, prefix = 'manga/', concurrency = 4, state, dryRun = false, mode = 'native', keepOriginal = false, render, indexer = null, log = console.log }) {
+  const { files, detected } = await scan(root, { only });
   const byPath = new Map(files.map((f) => [f.path, f]));
   const plan = uploadPlan(detected, mode, { keepOriginal });
   log(`Listing gs://${bucket.name}/${prefix} …`);
@@ -428,8 +444,8 @@ async function uploadArchive(root, a, { bucket, prefix, remote, state, s, dryRun
 
 // Builds series JSON for detected series from what is stored, and plans the
 // URL migration of existing JSON. Writes files to `out`; never commits or pushes.
-export async function buildJson(root, { bucket, prefix = 'manga/', existingDir, out, gateway, state = null, log = console.log }) {
-  const { detected } = await scan(root);
+export async function buildJson(root, { only = '', bucket, prefix = 'manga/', existingDir, out, gateway, state = null, log = console.log }) {
+  const { detected } = await scan(root, { only });
   // Indexed documents become chapters made of document page references.
   const docs = (state && state.data.documents) || {};
   const extracted = (state && state.data.extracted) || {};
@@ -478,6 +494,7 @@ export async function buildJson(root, { bucket, prefix = 'manga/', existingDir, 
   await fsp.mkdir(out, { recursive: true });
   const report = { created: [], updated: [], ambiguous: [], migrations: [] };
   const taken = new Set(Object.keys(raw));
+  const built = new Map();
   for (const s of detected.series) {
     const m = matchExistingSeries(s, existing, refs);
     if (m.ambiguous) {
@@ -487,8 +504,10 @@ export async function buildJson(root, { bucket, prefix = 'manga/', existingDir, 
     const details = s.metadataFile ? parseDetails(await fsp.readFile(path.join(root, s.metadataFile), 'utf8').catch(() => '')) : null;
     const name = m.match ? m.match.name : seriesFileName(s.title, taken);
     taken.add(name);
-    const { json, report: r } = buildSeriesJson(s, { existing: m.match ? raw[name] : null, policy: 'skip', uploaded: (p) => remote.has(p) || ready.has(p), gatewayBase: gateway, storagePrefix: prefix, details });
-    if (!r.added.length && !r.replaced.length && !r.appended.length) continue;
+    // Entries for the same file build on the previous result, never on a stale copy.
+    const { json, report: r } = buildSeriesJson(s, { existing: built.get(name) || (m.match ? raw[name] : null), policy: 'skip', uploaded: (p) => remote.has(p) || ready.has(p), gatewayBase: gateway, storagePrefix: prefix, details });
+    if (!r.added.length && !r.filled.length && !r.replaced.length && !r.appended.length) continue;
+    built.set(name, json);
     await fsp.writeFile(path.join(out, name), JSON.stringify(json, null, 2));
     report[m.match ? 'updated' : 'created'].push({ file: name, series: s.name, matchedBy: m.how || null, added: r.added, incomplete: r.incomplete });
   }
@@ -512,13 +531,16 @@ async function main() {
   if (!command || command === 'help' || !root) {
     console.log(`Usage:
   node tools/facaccimo-cli.mjs scan   <collection folder>
-  node tools/facaccimo-cli.mjs upload <collection folder> --bucket kanashii-images [--mode native|extracted] [--keep-original] [--format png|webp|jpeg] [--dpi 150] [--quality 90] [--pdf-mode auto|render] [--concurrency 4] [--dry-run] [--state file] [--project facaccimo-and-imgs]
-  node tools/facaccimo-cli.mjs json   <collection folder> --bucket kanashii-images --gateway https://… [--existing <series json folder>] --out <folder>
+  node tools/facaccimo-cli.mjs upload <collection or manga folder> [--as auto|collection|series] --bucket kanashii-images [--mode native|extracted] [--keep-original] [--format png|webp|jpeg] [--dpi 150] [--quality 90] [--pdf-mode auto|render] [--concurrency 4] [--dry-run] [--state file] [--project facaccimo-and-imgs]
+  node tools/facaccimo-cli.mjs json   <collection or manga folder> [--as auto|collection|series] --bucket kanashii-images --gateway https://… [--existing <series json folder>] --out <folder>
 See docs/CLI.md.`);
     process.exit(command ? 1 : 0);
   }
+  // --as auto|collection|series: how to read the given folder (as in Import folders).
+  const resolved = await resolveRoot(root, ['collection', 'series'].includes(opts.as) ? opts.as : 'auto');
+  if (resolved.only) console.log(`Single manga "${resolved.only}": stored under ${opts.prefix || 'manga/'}${resolved.only}/ (use --as collection if its subfolders are separate manga)`);
   if (command === 'scan') {
-    const { detected, files, timings } = await scan(root);
+    const { detected, files, timings } = await scan(resolved.root, { only: resolved.only });
     console.log(`${files.length} files: ${detected.totals.series} series, ${detected.totals.chapters} chapters, ${detected.totals.images} images, ${(detected.totals.bytes / 1024 ** 3).toFixed(2)} GiB; ${detected.excluded.length} excluded (${timings.walkMs} ms listing, ${timings.detectMs} ms detection)`);
     return writeReport('scan', summary(detected));
   }
@@ -529,9 +551,9 @@ See docs/CLI.md.`);
     const state = await new StateFile(path.resolve(opts.state || 'facaccimo-upload-state.json')).load();
     const mode = opts.mode === 'extracted' ? 'extracted' : 'native';
     const project = opts.project || process.env.GOOGLE_CLOUD_PROJECT || 'facaccimo-and-imgs';
-    const indexer = localIndexer({ root, bucket, prefix, project });
+    const indexer = localIndexer({ root: resolved.root, bucket, prefix, project });
     const render = { format: opts.format || 'png', dpi: Number(opts.dpi) || 150, quality: Number(opts.quality) || 90, mode: opts['pdf-mode'] || 'auto' };
-    const r = await upload(root, { bucket, prefix, concurrency: Math.min(16, Math.max(1, Number(opts.concurrency) || 4)), state, dryRun: !!opts['dry-run'], mode, keepOriginal: !!opts['keep-original'], render, indexer });
+    const r = await upload(resolved.root, { only: resolved.only, bucket, prefix, concurrency: Math.min(16, Math.max(1, Number(opts.concurrency) || 4)), state, dryRun: !!opts['dry-run'], mode, keepOriginal: !!opts['keep-original'], render, indexer });
     console.log(`${r.stats.done} ${opts['dry-run'] ? 'would upload' : 'uploaded'}, ${r.stats.skipped} already stored, ${r.stats.failed} failed, ${r.requests} storage requests.`);
     if (r.stats.failed) console.log('Run the same command again to retry failures; details are in the report.');
     return writeReport('upload', { stats: r.stats, failed: state.data.failed, summary: summary(r.detected) });
@@ -539,7 +561,7 @@ See docs/CLI.md.`);
   if (command === 'json') {
     if (!opts.out || !opts.gateway) throw new Error('--out and --gateway are required');
     const state = await new StateFile(path.resolve(opts.state || 'facaccimo-upload-state.json')).load();
-    const report = await buildJson(root, { bucket, prefix, existingDir: opts.existing && path.resolve(opts.existing), out: path.resolve(opts.out), gateway: opts.gateway.replace(/\/$/, ''), state });
+    const report = await buildJson(resolved.root, { only: resolved.only, bucket, prefix, existingDir: opts.existing && path.resolve(opts.existing), out: path.resolve(opts.out), gateway: opts.gateway.replace(/\/$/, ''), state });
     console.log(`${report.created.length} new and ${report.updated.length} updated series files, ${report.migrations.length} migration plans, ${report.ambiguous.length} ambiguous matches. Review ${opts.out} before publishing.`);
     return writeReport('json', report);
   }

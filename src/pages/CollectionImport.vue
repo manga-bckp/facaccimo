@@ -52,13 +52,24 @@
           <li v-if="plan.excluded.length > 500">…and {{ plan.excluded.length - 500 }} more</li>
         </ul>
         <div v-if="lastItems && lastRoot === undefined" class="field inline">
-          <label class="label" for="ci-as">Selected folder is</label>
+          <label class="label" for="ci-as">Import mode</label>
           <select id="ci-as" :value="selectionAs" class="input" @change="rescan($event.target.value)">
-            <option value="auto">Detect automatically ({{ detectedAs === 'series' ? 'one series' : 'a collection' }})</option>
-            <option value="series">One series (its subfolders are chapters)</option>
-            <option value="collection">A collection (its subfolders are series)</option>
+            <option value="auto">Auto-detect ({{ detectedAs === 'series' ? 'single manga' : 'entire collection' }})</option>
+            <option value="collection">Entire manga collection (subfolders are manga)</option>
+            <option value="series">Single manga (subfolders are chapters or volumes)</option>
+            <option value="chapter">Single chapter (the folder holds one chapter's pages)</option>
           </select>
+          <template v-if="selectionAs === 'chapter'">
+            <label class="label" for="ci-ch-target">Add to</label>
+            <select id="ci-ch-target" v-model="chapterTarget" class="input" @change="rescan('chapter')">
+              <option value="">Choose a series…</option>
+              <option v-for="e in existingList" :key="e.name" :value="e.name">{{ e.name }}</option>
+            </select>
+          </template>
         </div>
+        <p v-if="ambiguous && selectionAs === 'auto'" class="is-warning" role="alert">This folder could be a single manga or a collection: some subfolders look like chapters and others do not, or images sit next to subfolders.
+          Choose the import mode above before uploading.</p>
+        <p v-if="selectionAs === 'chapter' && !chapterTarget" class="is-warning">Choose the series this chapter belongs to.</p>
         <div class="field inline">
           <label class="label" for="ci-policy">When a chapter already exists</label>
           <select id="ci-policy" v-model="policy" class="input">
@@ -82,13 +93,15 @@
           <div class="series-head">
             <label><input type="checkbox" v-model="s.include"> <b>{{ s.name }}</b></label>
             <span>{{ s.chapters.length }} ch · {{ s.archives.length ? s.archives.length + ' archives · ' : '' }}{{ s.cover ? 'cover' : 'no cover' }}</span>
-            <select v-model="s.target" class="input" :aria-label="'Target for ' + s.name">
+            <select :value="s.target" class="input" :aria-label="'Target for ' + s.name" @change="retarget(s, $event.target.value)">
               <option value="">New series</option>
               <option v-for="e in existingList" :key="e.name" :value="e.name">Update {{ e.name }}</option>
             </select>
             <span v-if="s.matchNote" class="help">{{ s.matchNote }}</span>
             <a href="#" @click.prevent="s.open = !s.open">{{ s.open ? 'Hide' : 'Review' }} chapters</a>
           </div>
+          <p class="help">Destination: <code>manga/{{ s.storagePrefix }}</code><span v-if="s.relocatedFrom"> (the established folder of {{ s.target }}; your local folder “{{ s.relocatedFrom }}” is not added)</span>
+            <span v-if="duplicateCount(s)"> · {{ duplicateCount(s) }} chapter numbers used more than once</span></p>
           <p v-for="n in s.notes" :key="n" class="help is-warning">{{ n }}</p>
           <table v-if="s.open" class="table chapters">
             <thead><tr><th>Use</th><th>Ch.</th><th>Vol.</th><th>Title</th><th>Group</th><th>Folder</th><th>Pages</th><th>Notes</th></tr></thead>
@@ -99,7 +112,7 @@
                 <td><input class="input narrow" v-model="c.volume"></td>
                 <td><input class="input" v-model="c.title"></td>
                 <td><input class="input" v-model="c.group"></td>
-                <td><code>{{ c.folder || '(series folder)' }}</code></td>
+                <td><code :title="'manga/' + s.storagePrefix + (c.folder ? c.folder + '/' : '')">{{ c.folder || '(series folder)' }}</code></td>
                 <td>{{ c.pages.length }}</td>
                 <td class="help">{{ c.notes.join('; ') }}</td>
               </tr>
@@ -118,7 +131,7 @@
           </table>
         </div>
         <p class="help" v-if="policy === 'skip'">Chapters that exist only as empty placeholders are filled; chapters with pages are skipped.</p>
-        <p><button class="btn-primary" :disabled="!plan.series.some((s) => s.include)" @click="startUpload">{{ recovery ? 'Build from stored files' : 'Upload selected' }}</button>
+        <p><button class="btn-primary" :disabled="!plan.series.some((s) => s.include) || (ambiguous && selectionAs === 'auto') || (selectionAs === 'chapter' && !chapterTarget)" @click="startUpload">{{ recovery ? 'Build from stored files' : 'Upload selected' }}</button>
           <button class="btn-cancel" @click="reset">Start over</button></p>
       </template>
 
@@ -171,7 +184,9 @@
           </ul>
           <p v-if="problems.some((x) => x.kind === 'mismatch')" class="is-danger">The generated JSON does not contain every uploaded page, so it cannot be published. Rescan and try again.</p>
           <label v-else-if="problems.length" class="checkbox"><input type="checkbox" v-model="allowIncomplete"> Publish the complete chapters; leave the incomplete ones out</label>
-          <p><button class="btn-success" :disabled="!canPublish" @click="publish">Commit and push to GitHub</button></p>
+          <p v-if="draftState" class="help" role="status">Draft: {{ draftState === 'saved' ? 'saved to your account; open the series to review or edit it before publishing' : draftState }}</p>
+          <p><button class="btn-success" :disabled="!canPublish || published" @click="publish">Commit and push to GitHub</button>
+            <button v-for="r in results.filter((x) => x.changed)" :key="'open' + r.name" class="btn-cancel" @click="$emit('open-series', r.name)">Open {{ r.name }} in the chapter manager</button></p>
         </template>
       </template>
     </div></div></div>
@@ -219,8 +234,10 @@
 
 <script>
 import { markRaw } from 'vue';
-import { detectCollection, detectStoredSeries, normalizePaths, selectionKind, parseChapterName, EXTRACTABLE_EXTENSIONS, extensionOf } from '@/collection/detect';
+import { seriesFolder, placeUnderSeries, cleanPath, compareStoredFolders } from '@/collection/destination';
+import { detectCollection, detectStoredSeries, normalizePaths, selectionKind, selectionAmbiguous, parseChapterName, EXTRACTABLE_EXTENSIONS, extensionOf } from '@/collection/detect';
 import { readArchive } from '@/collection/archives';
+import { DraftSync } from '@/cloud/seriesDraft';
 import { buildImportResults, parseDetails, matchExistingSeries } from '@/collection/buildSeries';
 import { planMigration, referencedRepoPaths, parseGitHubImageUrl } from '@/collection/migrate';
 import { UploadQueue, remoteIndex, STATUS } from '@/cloud/uploader';
@@ -243,8 +260,15 @@ const PREFIX = 'manga/';
 export default {
   name: 'CollectionImport',
   components: { DocumentMapper },
-  props: { existing: { type: Array, default: () => [] }, fs: { type: Object, default: null }, resumeId: { type: String, default: '' } },
-  emits: ['close', 'apply'],
+  props: {
+    existing: { type: Array, default: () => [] },
+    fs: { type: Object, default: null },
+    resumeId: { type: String, default: '' },
+    // From the Storage Browser: { items: [{ path, file }], target, as, policy } to
+    // upload and assign, or { recover: { target, folders }, policy } to assign stored files.
+    preset: { type: Object, default: null },
+  },
+  emits: ['close', 'apply', 'open-series'],
   data() {
     const uploads = (account.settings && account.settings.uploads) || {};
     return {
@@ -273,12 +297,18 @@ export default {
       op: null,
       resumeOp: null,
       selectionAs: 'auto',
+      chapterTarget: '',
+      ambiguous: false,
+      targetOverrides: {},
       lastItems: null,
       lastRoot: undefined,
       recoverForm: { target: '', folders: '' },
       recovery: false,
       storedPaths: null,
       allowIncomplete: false,
+      draftState: '',
+      storedComparison: null,
+      published: false,
     };
   },
   computed: {
@@ -334,6 +364,7 @@ export default {
     },
   },
   async mounted() {
+    if (this.preset) return this.applyPreset(this.preset);
     if (!this.resumeId) return;
     try {
       const op = await Operation.load(this.resumeId);
@@ -435,32 +466,79 @@ export default {
       this.selectionAs = as;
       this.scanFiles(this.lastItems, this.lastRoot);
     },
+    retarget(s, target) {
+      this.targetOverrides = { ...this.targetOverrides, [s.localName || s.name]: target };
+      if (this.recovery || !this.lastItems) s.target = target;
+      else this.scanFiles(this.lastItems, this.lastRoot);
+    },
+    duplicateCount(s) {
+      const seen = new Map();
+      for (const c of s.chapters) if (c.include) { const k = `${c.number ?? c.suggestedNumber}|${c.group || ''}`; seen.set(k, (seen.get(k) || 0) + 1); }
+      return [...seen.values()].filter((n) => n > 1).length;
+    },
+    async applyPreset(p) {
+      if (p.policy) this.policy = p.policy;
+      if (p.recover) {
+        this.recoverForm = { target: p.recover.target, folders: (p.recover.folders || []).join('\n') };
+        return this.scanStorage(p.recover.files || []);
+      }
+      this.selectionAs = p.as || 'series';
+      if (p.target) {
+        if (this.selectionAs === 'chapter') this.chapterTarget = p.target;
+        else this.targetOverrides = { [p.items[0].path.split('/')[0]]: p.target };
+      }
+      return this.scanFiles(p.items);
+    },
+    // Paths for a selected single chapter: placed in the chosen series' folder.
+    async placeChapter(entries) {
+      if (!this.chapterTarget) return [];
+      await this.repoReferences();
+      const folder = seriesFolder(this.raw[this.chapterTarget], this.chapterTarget);
+      const placed = placeUnderSeries(entries.map((e) => e.path), folder, 'chapter');
+      return entries.map((e, i) => ({ ...e, path: placed[i] }));
+    },
     // Builds a plan for one existing series from objects already in storage.
-    async scanStorage() {
+    // files: individual stored objects ({ path, size }, full paths) chosen in the
+    // Storage Browser; they form one chapter named after their folder.
+    async scanStorage(files = []) {
       const target = this.recoverForm.target;
       const folders = this.recoverForm.folders.split(/[\n,]+/).map((f) => f.trim().replace(/^\/+/, '').replace(/^manga\//, '').replace(/\/*$/, '/')).filter((f) => f !== '/');
       if (folders.some((f) => f.split('/').some((x) => x === '..' || x === '.'))) return this.$message.error('Invalid folder');
       this.phase = 'scanning';
       try {
         const items = [];
+        const compared = [];
         for (const folder of folders) {
-          const files = [];
+          const listed = [];
           let pageToken;
           do {
             const page = await cloudApi.list(PREFIX + folder, { recursive: '1', limit: 1000, pageToken });
-            files.push(...page.files);
+            listed.push(...page.files);
             pageToken = page.nextPageToken;
           } while (pageToken);
-          if (!files.length) this.$message.warning(`Nothing stored under ${PREFIX}${folder}`);
-          const rels = files.map((f) => f.path.slice(PREFIX.length + folder.length));
+          if (!listed.length) this.$message.warning(`Nothing stored under ${PREFIX}${folder}`);
+          const rels = listed.map((f) => f.path.slice(PREFIX.length + folder.length));
           // A folder whose files sit in subfolders is a series folder; otherwise it is one chapter.
           const isSeries = rels.some((r) => r.includes('/'));
           const name = folder.replace(/\/$/, '').split('/').pop();
-          files.forEach((f, i) => items.push({ rel: isSeries ? rels[i] : `${name}/${rels[i]}`, path: f.path.slice(PREFIX.length), size: f.size }));
+          listed.forEach((f, i) => {
+            items.push({ rel: isSeries ? rels[i] : `${name}/${rels[i]}`, path: f.path.slice(PREFIX.length), size: f.size });
+            compared.push({ folder, path: f.path, md5: f.md5, size: f.size });
+          });
+        }
+        this.storedComparison = folders.length > 1 ? compareStoredFolders(compared) : null;
+        for (const f of files) {
+          const path = f.path.slice(PREFIX.length);
+          const parts = path.split('/');
+          items.push({ rel: `${parts.length > 1 ? parts[parts.length - 2] : 'files'}/${parts[parts.length - 1]}`, path, size: f.size });
         }
         await this.repoReferences();
         const s = detectStoredSeries(target.replace(/\.json$/i, ''), items);
         Object.assign(s, { include: true, open: true, target, matchNote: 'Recovering from storage' });
+        for (const pair of (this.storedComparison && this.storedComparison.pairs) || []) {
+          s.notes.push(`${pair.count} files in manga/${pair.a} are identical (same checksum and size) to files in manga/${pair.b}. Keep one folder's chapters selected below; the other copy stays in storage untouched.`);
+        }
+        s.notes.push('Folders are only used as you entered them: check the page counts against the chapters before publishing.');
         s.chapters.forEach((c) => { c.include = c.kind !== 'loose'; c.originalGroup = c.group || ''; });
         s.archives.forEach((a) => { a.include = a.number !== null; });
         this.storedPaths = markRaw(new Set(items.map((i) => PREFIX + i.path)));
@@ -510,12 +588,36 @@ export default {
       this.lastItems = markRaw(items);
       this.lastRoot = rootName;
       await new Promise((r) => setTimeout(r));
-      const entries = normalizePaths(items.map((i) => ({ path: i.path, size: i.file.size, file: i.file })), rootName === undefined ? { as: this.selectionAs } : { rootName });
+      const picked = items.map((i) => ({ path: i.path, size: i.file.size, file: i.file }));
+      this.ambiguous = rootName === undefined && selectionAmbiguous(picked);
+      const as = this.selectionAs === 'chapter' ? 'series' : this.selectionAs;
+      let entries = normalizePaths(picked, rootName === undefined ? { as } : { rootName });
+      if (this.selectionAs === 'chapter') entries = await this.placeChapter(entries);
+      let result = detectCollection(entries.map(({ path, size }) => ({ path, size })));
+      const refs = await this.repoReferences();
+      // An existing series keeps its established storage folder: the local folder
+      // name (often the original-language title) is replaced, never nested.
+      const relocated = new Map();
+      const firstTarget = new Map();
+      for (const s of result.series) {
+        const target = this.targetFor(s, refs);
+        if (!target) continue;
+        firstTarget.set(s.name, target);
+        const folder = seriesFolder(this.raw[target], target, s.name);
+        if (folder && folder !== s.storagePrefix && !folder.slice(0, -1).includes('/') && cleanPath(folder) === folder) relocated.set(s.name, folder.slice(0, -1));
+      }
+      if (relocated.size) {
+        entries = entries.map((e) => {
+          const [top, ...rest] = e.path.split('/');
+          return relocated.has(top) && rest.length ? { ...e, path: `${relocated.get(top)}/${rest.join('/')}` } : e;
+        });
+        result = detectCollection(entries.map(({ path, size }) => ({ path, size })));
+      }
+      const localOf = new Map([...relocated].map(([local, folder]) => [folder, local]));
       // File objects are only references to the disk; keep them out of Vue's reactivity.
       this.files = markRaw(new Map(entries.map((e) => [e.path, e.file])));
-      const result = detectCollection(entries.map(({ path, size }) => ({ path, size })));
-      const refs = await this.repoReferences();
       for (const s of result.series) {
+        if (localOf.has(s.name)) Object.assign(s, { localName: localOf.get(s.name), relocatedFrom: localOf.get(s.name) });
         s.include = true;
         s.open = s.needsReview;
         s.chapters.forEach((c) => {
@@ -523,6 +625,16 @@ export default {
           c.originalGroup = c.group || '';
         });
         s.archives.forEach((a) => { a.include = a.number !== null; });
+        const local = s.localName || s.name;
+        const override = this.targetOverrides[local] !== undefined ? this.targetOverrides[local] : firstTarget.has(local) ? firstTarget.get(local) : undefined;
+        if (this.selectionAs === 'chapter') {
+          Object.assign(s, { target: this.chapterTarget, matchNote: 'Chapter added to the chosen series' });
+          continue;
+        }
+        if (override !== undefined) {
+          Object.assign(s, { target: override, matchNote: !override ? '' : this.targetOverrides[local] !== undefined ? 'Chosen' : 'Matched' });
+          continue;
+        }
         const m = matchExistingSeries(s, this.existingList, refs);
         s.target = m.match ? m.match.name : '';
         s.matchNote = m.match ? `Matched by ${m.how}` : m.ambiguous ? `Could be: ${m.ambiguous.join(', ')} — choose` : '';
@@ -570,6 +682,13 @@ export default {
     },
     checkpoint(patch) {
       if (this.op) this.op.update(patch);
+    },
+    targetFor(s, refs) {
+      if (this.selectionAs === 'chapter') return '';
+      const override = this.targetOverrides[s.name];
+      if (override !== undefined) return override;
+      const m = matchExistingSeries(s, this.existingList, refs);
+      return m.match ? m.match.name : '';
     },
     async repoReferences() {
       const refs = new Map();
@@ -729,6 +848,7 @@ export default {
         gatewayBase: backendUrl,
         storagePrefix: PREFIX,
       });
+      this.saveDrafts();
       this.loadDetails();
     },
     async loadDetails() {
@@ -741,13 +861,37 @@ export default {
       }
       if (again) this.finish();
     },
+    // Each changed series is kept as an account draft until it is published, so
+    // closing the page loses nothing: opening the series offers to restore it.
+    async saveDrafts() {
+      if (!this.op) return;
+      this.draftState = 'saving';
+      try {
+        for (const r of this.results.filter((x) => x.changed)) {
+          const sync = new DraftSync({ fileName: r.name, delay: 0 });
+          sync.schedule(r.isNew ? null : this.raw[r.name] || null, r.json);
+          await sync.flush();
+          if (sync.status !== 'saved') throw new Error(sync.error || 'draft not saved');
+        }
+        this.draftState = 'saved';
+      } catch (e) {
+        this.draftState = 'failed: ' + e.message;
+      }
+    },
+    async discardDrafts(names) {
+      for (const n of names) await new DraftSync({ fileName: n }).discard().catch(() => {});
+    },
     publish() {
       if (!this.canPublish) return;
       const files = this.results.filter((r) => r.changed).map((r) => ({ name: r.name, json: r.json, isNew: r.isNew }));
       this.checkpoint({ phase: 'publishing', context: { ...this.op.state.context, publishing: files.map((f) => f.name) } });
       this.$emit('apply', files, `Import ${files.length} series from cloud storage`, async (ok, error) => {
         if (!this.op) return;
-        if (ok) await this.op.finish('done');
+        if (ok) {
+          this.published = true;
+          await this.discardDrafts(files.map((f) => f.name));
+          await this.op.finish('done');
+        }
         else {
           // Uploads stay in storage; publishing can be retried from Drafts & operations.
           this.op.update({ status: 'failed', phase: 'publish failed', error });
