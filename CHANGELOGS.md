@@ -1,5 +1,6 @@
 # Changelog
 
+12.09.2026 — Document the CLI trust boundary, Discord record expiry, 8 new acceptance items, the reconciled collection inventory, cost estimate and the requirement-by-requirement audit (docs/CLI.md, docs/INFRASTRUCTURE.md, docs/ACCEPTANCE.md, docs/PROGRESS.md)
 12.09.2026 — Test GitHub token replacement, restoration from a fresh browser and revoked-token reporting (server/test/services.test.js)
 12.09.2026 — Update Firebase and gRPC dependencies to versions without known high-severity advisories (package-lock.json)
 12.09.2026 — Re-check every reference source right before cleanup deletes anything, and treat a truncated document listing as incomplete coverage (src/pages/MaintenancePage.vue, server/src/app.js)

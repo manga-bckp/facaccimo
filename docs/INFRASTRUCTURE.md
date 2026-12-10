@@ -210,6 +210,8 @@ been run yet.
 4. Redeploy the backend with document-friendly sizing:
    `gcloud run deploy facaccimo-backend --source server --region us-east1 --memory 2Gi --concurrency 10 --min-instances 0 --max-instances 3`
 5. Leave `PERSISTENT_PAGE_CACHE` unset at first (memory cache only; no extra storage cost).
+   Enable expiry of Discord delivery records (keeps that collection small; TTL deletion is free within quota):
+   `gcloud firestore fields ttls update expiresAt --collection-group=discordDeliveries --enable-ttl --project facaccimo-and-imgs`
 6. `curl -s https://<backend>/healthz` → 200.
 7. `curl -s -o /dev/null -w '%{http_code}' https://<backend>/doc/AAAAAAAAAAAAAAAA/1` → 401 (no key).
 8. Deploy the frontend: `npm ci && npm run build && firebase deploy --only hosting:facaccimo-and-imgs-52763`.

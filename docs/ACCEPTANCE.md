@@ -1,4 +1,4 @@
-# Live acceptance test (one small series, 40 items)
+# Live acceptance test (one small series, 48 items)
 
 Run after deployment. Use a short series (1–3 chapters). Record pass/fail for each step.
 
@@ -42,3 +42,11 @@ Run after deployment. Use a short series (1–3 chapters). Record pass/fail for 
 38. Remove the webhook: Test reports none configured; publishing sends nothing.
 39. Many page requests at once on a PDF: some may answer 503 with Retry-After; the readers retry and every page loads.
 40. Check the monthly cost view after the test: still within R$60; minimum instances is 0.
+41. Import a PDF in native mode, open **Pages…**: thumbnails load as you scroll; exclude a page, move one, split into two chapters with different numbers; publish: both chapters read correctly in Cubari.
+42. Close the tab during that import and resume from Recovery: the same split, order and exclusions come back.
+43. Import a CBR and a PDF in extracted mode: their folders contain images; the originals are removed unless "Keep the original files too" was ticked.
+44. Replace an indexed CBZ with a reordered copy and reindex from the storage browser: the dialog lists the changed pages; cancel keeps readers on 409 rather than wrong pages; confirm replaces them.
+45. Maintenance → Check documents: a newly uploaded archive shows as new and indexes from there; nothing is downloaded until you press Index.
+46. Publish twice quickly from two tabs: Discord shows one message; restart the service (deploy) and publish the same content again: still no duplicate.
+47. Userscript: read a long webtoon chapter; memory in the browser task manager stays bounded and visible pages never break.
+48. Electron (local mode): the app starts, the CORS proxy is detected, a repository opens with your token, and links open in the system browser.

@@ -55,3 +55,21 @@ Writes new series files, updated files for matched series, and `migrated-<name>.
 ## Rollback
 
 Nothing is deleted: original GitHub-hosted images stay where they are. To roll back published JSON, revert the commit in the series repository; the previous URLs work again immediately.
+
+## Trust boundary
+
+The CLI runs as you, with your own `gcloud` login (`gcloud auth login`; no key files). It needs write access
+to the bucket and to Firestore, which only project owners/editors have; it is an administrator tool, not
+something to hand to others. It does not bypass the backend's rules for documents:
+
+- uploads are create-only (`ifGenerationMatch=0`) with an MD5 that Cloud Storage verifies; a different
+  existing file is never overwritten;
+- documents are indexed with the backend's own indexer (`server/src/documents/service.js`): the same file
+  signature checks, archive limits, stable IDs, chunked manifests (1,000 pages per Firestore document) and
+  the same refusal to change published pages of a replaced file (the CLI cannot confirm such a change; use
+  the storage browser, which shows the preview);
+- an interrupted run leaves the document as `indexing` or `failed`; running again indexes it again, and the
+  storage sync in Maintenance lists it.
+
+Do not run the CLI and a browser import on the same folder at the same time: each could index the same new
+file under a different ID.
