@@ -1,5 +1,6 @@
 # Changelog
 
+12.09.2026 — Keep production build variables out of unit tests and validate repository names before any cloud call, so tests pass with or without deploy settings (tests/unit/setup.js, src/GitHubUtils.js, tests/unit/GitHubUtils.spec.js, tests/unit/cloud/githubCloud.spec.js)
 12.09.2026 — Add a gated production deployment workflow with change detection, Workload Identity Federation, no-traffic backend revisions, smoke tests and automatic rollback, plus deployment and IAM documentation (.github/workflows/deploy.yml, .github/workflows/ci.yml, tools/smoke.mjs, tools/test/smoke.test.mjs, package.json, docs/DEPLOYMENT.md, docs/INFRASTRUCTURE.md)
 12.09.2026 — Point the userscript's Test connection at /health so it works against Cloud Run (integrations/cubari-userscript/, tests/unit/integrations/userscript.spec.js, docs/PROGRESS.md)
 12.09.2026 — Serve the backend health check on /health with the running revision, since Cloud Run's front end reserves /healthz (server/src/app.js, server/test/app.test.js)

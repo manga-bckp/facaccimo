@@ -1,4 +1,5 @@
 import GitHubUtils from '@/GitHubUtils';
+import { deploymentMode } from '@/cloud/auth';
 
 jest.mock('github-api', () => {
   return jest.fn().mockImplementation(() => ({
@@ -30,6 +31,10 @@ jest.mock('@/CorsProxy', () => ({
 }));
 
 describe('GitHubUtils', () => {
+  it('runs in local mode even when production build variables are set', () => {
+    expect(deploymentMode).not.toBe('cloud');
+  });
+
   describe('getSeriesUrl', () => {
     it('encodes owner/repo split and segments', () => {
       const url = GitHubUtils.getSeriesUrl('file name.json', 'main branch', 'owner/name');

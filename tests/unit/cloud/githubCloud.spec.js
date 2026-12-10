@@ -36,4 +36,12 @@ describe('GitHubUtils in cloud mode', () => {
     expect(r.data.names).toEqual(['cubari-source']);
     expect(cloudRequest).toHaveBeenLastCalledWith('/api/github/topics', { query: { repo: 'a/b' } });
   });
+
+  it('rejects invalid repository names synchronously, before any backend or sign-in call', () => {
+    for (const bad of [null, 123, '', 'a', 'a/b/c', ' /b']) {
+      expect(() => GitHubUtils.getTopics(bad)).toThrow('Invalid repository full name');
+      expect(() => GitHubUtils.setTopics(['x'], bad)).toThrow('Invalid repository full name');
+    }
+    expect(cloudRequest).not.toHaveBeenCalled();
+  });
 });

@@ -11,6 +11,15 @@ import { backendUrl, cloudRequest } from "./cloud/api";
 // backend's fixed endpoints and git traffic through its per-repository relay.
 const CLOUD = () => deploymentMode === 'cloud';
 
+// "owner/repo" as trimmed segments; throws synchronously in every deployment mode.
+function repoSegments(fullName) {
+    const segments = typeof fullName === 'string' ? fullName.split('/').map(s => s.trim()) : [];
+    if (segments.length !== 2 || segments.some(s => s.length === 0)) {
+        throw new TypeError('Invalid repository full name: expected "owner/repo"');
+    }
+    return segments;
+}
+
 function repoPath(fullName) {
     return String(fullName || '').split('/').map(encodeURIComponent).join('/');
 }
@@ -313,6 +322,7 @@ export default class GitHubUtils {
     }
 
     static getTopics(repo, username, pat) {
+        repoSegments(repo);
         if (CLOUD()) return cloudRequest('/api/github/topics', { query: { repo } }).then(r => ({ data: r }));
         return new RepositoryExtension(repo, {
             username: username,
@@ -321,6 +331,7 @@ export default class GitHubUtils {
     }
 
     static setTopics(topics, repo, username, pat) {
+        repoSegments(repo);
         if (CLOUD()) return cloudRequest('/api/github/topics', { method: 'PUT', body: { repo, names: topics } }).then(r => ({ data: r }));
         return new RepositoryExtension(repo, {
             username: username,
@@ -338,14 +349,7 @@ class RepositoryExtension extends Requestable {
      */
     constructor(fullname, auth) {
         super(auth, null, "mercy-preview");
-        if (typeof fullname !== 'string') {
-            throw new TypeError('Invalid repository full name: expected "owner/repo"');
-        }
-        const segments = fullname.split('/').map(s => s.trim());
-        if (segments.length !== 2 || segments.some(s => s.length === 0)) {
-            throw new TypeError('Invalid repository full name: expected "owner/repo"');
-        }
-        this.__fullname = segments.map(s => encodeURIComponent(s)).join('/');
+        this.__fullname = repoSegments(fullname).map(s => encodeURIComponent(s)).join('/');
     }
 
     /**
