@@ -94,4 +94,45 @@ describe('MangaBaka', () => {
     expect(MangaBaka.applyMeta('Desc\nTags: old', [], 'Ongoing')).toBe('Desc\n\nStatus: Ongoing');
     expect(MangaBaka.applyMeta('Desc\nStatus: old', ['a', 'b'], null)).toBe('Desc\n\nTags: a, b');
   });
+
+  it('reads string cover URLs (current API) and nested ones (older responses)', () => {
+    expect(MangaBaka.coverUrl({ raw: 'https://images.mangabaka.dev/c/1', x350: 'https://cdn.mangabaka.dev/x350' })).toBe('https://images.mangabaka.dev/c/1');
+    expect(MangaBaka.coverUrl({ raw: null, x350: 'https://cdn.mangabaka.dev/x350' })).toBe('https://cdn.mangabaka.dev/x350');
+    expect(MangaBaka.coverUrl({ raw: { url: 'https://old/raw' } })).toBe('https://old/raw');
+    expect(MangaBaka.coverUrl({ raw: 'javascript:alert(1)' })).toBe('');
+    expect(MangaBaka.coverUrl(null)).toBe('');
+    expect(MangaBaka.toImport({ id: 7, titles: [], cover: { raw: 'https://images.mangabaka.dev/c/7' } }).cover).toBe('https://images.mangabaka.dev/c/7');
+  });
+
+  it('takes genres from genre tags and keeps them out of tags', () => {
+    const s = { tags: [
+      { name: 'Action', is_genre: true, weight: 'core' },
+      { name: 'Spoiler Genre', is_genre: true, is_spoiler: true },
+      { name: 'Swordplay', is_genre: false, weight: 'defining' },
+    ] };
+    expect(MangaBaka.toImport(s).genres).toEqual(['Action']);
+    expect(MangaBaka.tags(s)).toEqual(['Swordplay']);
+    expect(MangaBaka.genres({ genres: ['Drama'] })).toEqual(['Drama']);
+  });
+
+  it('ranks the current tag weights core > defining > recurrent > unweighted > incidental', () => {
+    const w = ['incidental', 'unweighted', 'recurrent', 'defining', 'core'];
+    expect(MangaBaka.tags({ tags: w.map(weight => ({ name: weight, weight })) })).toEqual(['core', 'defining', 'recurrent', 'unweighted', 'incidental']);
+  });
+
+  it('getSeries follows a merged series to its replacement, with a hop limit', async () => {
+    CorsProxy.get
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ data: { id: 1, state: 'merged', merged_with: 2 } }) })
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ data: { id: 2, state: 'active', merged_with: null } }) });
+    expect((await MangaBaka.getSeries(1)).id).toBe(2);
+    expect(CorsProxy.get.mock.calls.slice(-1)[0][0]).toContain('/v2/series/2?schema=full');
+
+    clearMetaCache();
+    CorsProxy.get.mockReset();
+    let n = 10;
+    CorsProxy.get.mockImplementation(async () => ({ ok: true, json: async () => ({ data: { id: n, state: 'merged', merged_with: ++n } }) }));
+    const last = await MangaBaka.getSeries(10);
+    expect(CorsProxy.get).toHaveBeenCalledTimes(4);
+    expect(last.state).toBe('merged');
+  });
 });

@@ -1,7 +1,8 @@
 import { getJson } from '@/model/metaRequest';
 
 const API = 'https://api.mangabaka.org';
-const WEIGHT_ORDER = { defining: 0, unweighted: 1, incidental: 2 };
+const WEIGHT_ORDER = { core: 0, defining: 1, recurrent: 2, unweighted: 3, incidental: 4 };
+const MAX_MERGE_HOPS = 3;
 
 export default class MangaBaka {
 
@@ -18,20 +19,22 @@ export default class MangaBaka {
         }));
   }
 
-  static getSeries(id, signal) {
-    return getJson('MangaBaka', API + '/v2/series/' + encodeURIComponent(id) + '?schema=full', { signal })
-        .then(body => {
-          if (!body || !body.data) throw new Error('MangaBaka: series not found');
-          return body.data;
-        });
+  // Follows merges to the series that replaced it.
+  static async getSeries(id, signal) {
+    for (let hop = 0; ; hop++) {
+      const body = await getJson('MangaBaka', API + '/v2/series/' + encodeURIComponent(id) + '?schema=full', { signal });
+      const data = body && body.data;
+      if (!data) throw new Error('MangaBaka: series not found');
+      if (data.state !== 'merged' || data.merged_with == null || hop >= MAX_MERGE_HOPS) return data;
+      id = data.merged_with;
+    }
   }
 
   // Everything MangaBaka knows, in the shape the field review expects.
   static toImport(series) {
     const main = MangaBaka.title(series);
     const titles = (Array.isArray(series.titles) ? series.titles : []).map(t => t && t.title).filter(t => typeof t === 'string' && t && t !== main);
-    const cover = series.cover || {};
-    const coverUrl = (cover.raw && cover.raw.url) || (cover.x350 && (cover.x350.x3 || cover.x350.x2 || cover.x350.x1)) || '';
+    const coverUrl = MangaBaka.coverUrl(series.cover);
     const list = v => (Array.isArray(v) ? v.map(x => (x && typeof x === 'object' ? x.name : x)).filter(x => typeof x === 'string' && x) : []);
     return {
       title: main,
@@ -40,7 +43,7 @@ export default class MangaBaka {
       author: list(series.authors).join(', '),
       artist: list(series.artists).join(', '),
       status: series.status || '',
-      genres: list(series.genres),
+      genres: MangaBaka.genres(series),
       tags: MangaBaka.tags(series),
       cover: coverUrl,
       ids: series.id ? { mangabaka: String(series.id) } : {}
@@ -68,9 +71,28 @@ export default class MangaBaka {
     return match && typeof match.title === 'string' ? match.title : (match && match.title != null ? String(match.title) : '');
   }
 
+  // Cover URLs are strings; older responses nested them in objects.
+  static coverUrl(cover) {
+    if (!cover || typeof cover !== 'object') return '';
+    for (const v of [cover.raw, cover.x350, cover.x250, cover.x150]) {
+      const url = typeof v === 'string' ? v : (v && (v.url || v.x3 || v.x2 || v.x1));
+      if (typeof url === 'string' && /^https:\/\//.test(url)) return url;
+    }
+    return '';
+  }
+
+  static genres(series) {
+    if (Array.isArray(series.genres) && series.genres.length) {
+      return series.genres.map(g => (g && typeof g === 'object' ? g.name : g)).filter(g => typeof g === 'string' && g);
+    }
+    return (Array.isArray(series.tags) ? series.tags : [])
+        .filter(tag => tag && tag.is_genre && tag.name && !tag.is_spoiler)
+        .map(tag => tag.name);
+  }
+
   static tags(series) {
     return (Array.isArray(series.tags) ? series.tags : [])
-        .filter(tag => tag && tag.name && !tag.is_spoiler)
+        .filter(tag => tag && tag.name && !tag.is_spoiler && !tag.is_genre)
         .sort((a, b) => {
           const wa = WEIGHT_ORDER[a.weight] === undefined ? 1 : WEIGHT_ORDER[a.weight];
           const wb = WEIGHT_ORDER[b.weight] === undefined ? 1 : WEIGHT_ORDER[b.weight];

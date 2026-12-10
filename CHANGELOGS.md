@@ -1,5 +1,6 @@
 # Changelog
 
+12.09.2026 — Read MangaBaka's current response format: string cover URLs, genres from genre tags, core and recurrent tag weights, and merged series followed to their replacement (src/model/MangaBaka.js, tests/unit/model/MangaBaka.spec.js)
 12.09.2026 — Generate the Content-Security-Policy from the build's Firebase and backend settings so Google sign-in, Cloud Run, Cloud Storage uploads, signed URLs and blob previews work in production, with no cloud origins in local builds (csp.config.js, vue.config.js, public/index.html, tests/unit/csp.spec.js, docs/INFRASTRUCTURE.md)
 12.09.2026 — Keep pages handed to Cubari in the last 10 seconds out of userscript cache eviction, so a freshly downloaded page is never released before it is shown (integrations/cubari-userscript/, tests/unit/integrations/, docs/PROGRESS.md)
 12.09.2026 — Document the CLI trust boundary, Discord record expiry, 8 new acceptance items, the reconciled collection inventory, cost estimate and the requirement-by-requirement audit (docs/CLI.md, docs/INFRASTRUCTURE.md, docs/ACCEPTANCE.md, docs/PROGRESS.md)
