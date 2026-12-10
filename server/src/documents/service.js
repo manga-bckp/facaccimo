@@ -167,7 +167,7 @@ function createDocuments({ bucket, store, limits, config, log = console, sniffIm
       const { pages, skipped } = pagesFromEntries(entries.map((e) => ({ ...e, rawName: e.name, name: safeEntryName(e.name), unsafe: !safeEntryName(e.name) })));
       const total = entries.reduce((n, e) => n + e.size, 0);
       if (total > limits.maxTotalBytes) throw new DocumentError('Archive expands beyond the total size limit');
-      return { kind, pages: pages.map((p) => ({ entry: p.entry, name: p.name, size: p.size })), skipped, warnings: [] };
+      return { kind, pages: pages.map((p) => ({ entry: p.entry, name: p.name, size: p.size, fp: `z:${p.crc >>> 0}:${p.size}` })), skipped, warnings: [] };
     }
     if (size > limits.maxBufferedDocumentBytes) {
       throw new DocumentError(`${kind.format.toUpperCase()} files over ${Math.round(limits.maxBufferedDocumentBytes / 1048576)} MiB cannot be served natively; use extracted-image mode`, 413);
@@ -194,7 +194,7 @@ function createDocuments({ bucket, store, limits, config, log = console, sniffIm
       const b = bytes.get(p.entry);
       if (!b) skipped.push({ name: p.entry, reason: 'link or unreadable entry' });
       else if (!sniffImage(b.subarray(0, 16))) skipped.push({ name: p.entry, reason: 'not an image (file signature)' });
-      else pages.push(p);
+      else pages.push({ ...p, fp: 'h:' + crypto.createHash('sha256').update(b).digest('base64url').slice(0, 22) });
     }
     return { kind, pages, skipped, warnings: archive.solid ? ['Solid archive: the first page request decompresses the whole archive once per server instance'] : [] };
   }
@@ -205,10 +205,39 @@ function createDocuments({ bucket, store, limits, config, log = console, sniffIm
   }
 
   // Indexes (or re-uses the index of) the document stored at `path`.
-  async function index(path, { render, uploadedBy } = {}) {
+  // Published page n must keep showing the same content. A replacement that
+  // changes, removes or reorders published pages (or cannot be compared, as
+  // with PDFs) is refused with a per-page preview unless confirmChanges is set.
+  function pageChanges(oldPages, newPages) {
+    const out = [];
+    oldPages.forEach((o, i) => {
+      const n = newPages[i];
+      if (!n) out.push({ n: i + 1, change: 'removed', was: o.name });
+      else if (!o.fp || !n.fp) out.push({ n: i + 1, change: 'unverified', was: o.name, now: n.name });
+      else if (o.fp !== n.fp) out.push({ n: i + 1, change: 'different', was: o.name, now: n.name });
+    });
+    return out;
+  }
+
+  async function index(path, { render, uploadedBy, confirmChanges = false } = {}) {
     const meta = await objectMeta(path);
     const existing = (await store.findByPath(path))[0];
-    if (existing && existing.generation === String(meta.generation) && existing.status === 'ready') return publicRecord(existing);
+    const ready = existing && existing.status === 'ready';
+    if (ready && existing.generation === String(meta.generation)) {
+      // Same content: only the render settings may change (they are part of the page cache key).
+      if (render && JSON.stringify(normalizeRender(render)) !== JSON.stringify(existing.render)) {
+        await store.update(existing.id, { render: normalizeRender(render), updatedAt: new Date().toISOString() });
+        invalidate(existing.id);
+        return publicRecord(await record(existing.id, true));
+      }
+      return publicRecord(existing);
+    }
+    if (ready && existing.md5 && existing.md5 === meta.md5Hash) {
+      // Re-uploaded with identical bytes: same pages, keep the cache.
+      await store.update(existing.id, { generation: String(meta.generation), cacheGeneration: existing.cacheGeneration || existing.generation, updatedAt: new Date().toISOString() });
+      invalidate(existing.id);
+      return publicRecord(await record(existing.id, true));
+    }
     return once('index:' + path, async () => {
       const id = existing ? existing.id : crypto.randomBytes(12).toString('base64url');
       const base = { id, path, name: path.split('/').pop(), size: Number(meta.size), md5: meta.md5Hash || null, generation: String(meta.generation), render: normalizeRender(render), createdAt: existing ? existing.createdAt : new Date().toISOString(), updatedAt: new Date().toISOString(), uploadedBy: uploadedBy || null, history: [...((existing && existing.history) || []), { at: new Date().toISOString(), event: existing ? 'reindexed' : 'indexed', generation: String(meta.generation) }].slice(-20) };
@@ -216,8 +245,13 @@ function createDocuments({ bucket, store, limits, config, log = console, sniffIm
       try {
         const a = await gate.run(() => analyze(path, meta, render));
         if (!a.pages.length) throw new DocumentError('The document has no readable pages');
-        if (existing && existing.pageCount && a.pages.length < existing.pageCount && !render?.allowFewerPages) {
-          throw new DocumentError(`The new content has ${a.pages.length} pages but published URLs may use up to ${existing.pageCount}`, 409);
+        if (existing && existing.pageCount && !confirmChanges) {
+          const changes = pageChanges((await store.getManifest(id)).slice(0, existing.pageCount), a.pages);
+          if (changes.length) {
+            const err = new DocumentError(`The new content changes ${changes.length} of ${existing.pageCount} published page(s); confirm to replace them`, 409);
+            err.changes = { oldPageCount: existing.pageCount, newPageCount: a.pages.length, pages: changes.slice(0, 100) };
+            throw err;
+          }
         }
         await store.putManifest(id, a.pages);
         const rec = { ...base, format: a.kind.format, mime: a.kind.mime, status: 'ready', pageCount: a.pages.length, skipped: a.skipped.slice(0, 200), warnings: a.warnings, error: null };
@@ -225,7 +259,9 @@ function createDocuments({ bucket, store, limits, config, log = console, sniffIm
         invalidate(id);
         return publicRecord(rec, a.pages);
       } catch (e) {
-        await store.update(id, { status: 'failed', error: e.message, updatedAt: new Date().toISOString() });
+        // A replacement waiting for confirmation keeps the previous record.
+        if (e.changes) await store.put({ ...existing, status: 'changed', error: e.message, updatedAt: new Date().toISOString() });
+        else await store.update(id, { status: 'failed', error: e.message, updatedAt: new Date().toISOString() });
         records.delete(id);
         throw e;
       }

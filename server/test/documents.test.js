@@ -424,3 +424,45 @@ test('RAR/CBR: image pages served byte-identical, ordered, cached, non-images sk
   ctx.bucket.put('manga/S/bad.cbr', bad);
   assert.strictEqual((await ctx.index('manga/S/bad.cbr')).status, 422);
 });
+
+test('replacement never silently changes published pages', async (t) => {
+  const ctx = await start({ FIRESTORE_ENABLED: '1' });
+  t.after(() => ctx.server.close());
+  const zip = (...tags) => makeZip(tags.map((tag, i) => ({ name: `${String(i + 1).padStart(2, '0')}.jpg`, data: jpeg(tag) })));
+  const reindex = (id, body = {}) => ctx.api(`/api/documents/${id}/reindex`, 'POST', body);
+  ctx.bucket.put('manga/S/1.cbz', zip(1, 2, 3));
+  const { body: doc } = await ctx.index('manga/S/1.cbz');
+  const etag = (await ctx.page(doc.id, 2)).headers.get('etag');
+
+  // Identical bytes re-uploaded: no confirmation, no regeneration, same ETag.
+  ctx.bucket.put('manga/S/1.cbz', zip(1, 2, 3));
+  assert.strictEqual((await reindex(doc.id)).status, 200);
+  assert.strictEqual((await ctx.page(doc.id, 2)).headers.get('etag'), etag);
+
+  // Same page count, pages reordered: refused with a per-page preview.
+  ctx.bucket.put('manga/S/1.cbz', zip(2, 1, 3));
+  ctx.documents.invalidate(doc.id);
+  assert.strictEqual((await ctx.page(doc.id, 1)).status, 409, 'old pages are not served from new bytes');
+  const refused = await reindex(doc.id);
+  assert.strictEqual(refused.status, 409);
+  const preview = (await refused.json()).changes;
+  assert.deepStrictEqual(preview.pages.map((p) => [p.n, p.change]), [[1, 'different'], [2, 'different']]);
+  assert.strictEqual((await (await ctx.api(`/api/documents/${doc.id}`)).json()).status, 'changed');
+
+  // Extra pages appended to unchanged ones need no confirmation.
+  ctx.bucket.put('manga/S/1.cbz', zip(1, 2, 3, 4));
+  const grown = await reindex(doc.id);
+  assert.strictEqual(grown.status, 200, JSON.stringify(await grown.clone().json()));
+  assert.strictEqual((await grown.json()).pageCount, 4);
+
+  // Renamed entries with the same bytes keep their pages; fewer pages need confirmation.
+  ctx.bucket.put('manga/S/1.cbz', makeZip([1, 2].map((tag, i) => ({ name: `p${i}.jpg`, data: jpeg(tag) }))));
+  const fewer = await reindex(doc.id);
+  assert.deepStrictEqual((await fewer.json()).changes.pages.map((p) => [p.n, p.change]), [[3, 'removed'], [4, 'removed']]);
+  assert.strictEqual((await reindex(doc.id, { confirmChanges: true })).status, 200);
+  assert.ok(Buffer.from(await (await ctx.page(doc.id, 2)).arrayBuffer()).equals(jpeg(2)));
+
+  // Changing render settings on unchanged content applies them without reindexing pages.
+  const r = await (await reindex(doc.id, { render: { format: 'webp', quality: 80 } })).json();
+  assert.strictEqual(r.render.format, 'webp');
+});

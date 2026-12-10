@@ -3,9 +3,10 @@ import { idToken } from './auth';
 export const backendUrl = (process.env.VUE_APP_BACKEND_URL || '').replace(/\/+$/, '');
 
 export class CloudApiError extends Error {
-  constructor(status, message) {
+  constructor(status, message, data = {}) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -29,7 +30,7 @@ export async function cloudRequest(path, { method = 'GET', body, query, signal }
     });
     if (res.status === 401 && attempt === 0) continue;
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new CloudApiError(res.status, data.error || `Request failed (${res.status})`);
+    if (!res.ok) throw new CloudApiError(res.status, data.error || `Request failed (${res.status})`, data);
     return data;
   }
 }

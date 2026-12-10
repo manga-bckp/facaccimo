@@ -573,7 +573,7 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
   ];
 
   const docError = (e) => {
-    if (e && e.status && !(e instanceof HttpError)) return new HttpError(e.status, e.message);
+    if (e && e.status && !(e instanceof HttpError)) return new HttpError(e.status, e.message, e.changes ? { changes: e.changes } : undefined);
     return e;
   };
   const withDocs = (fn) => async (ctx) => {
@@ -606,7 +606,7 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
     ['POST', /^\/api\/documents\/([A-Za-z0-9_-]{16})\/reindex$/, withDocs(async ({ url, body }) => {
       const b = await body();
       const r = await documents.record(url.pathname.split('/')[3], true);
-      return documents.index(r.path, { render: { ...(b.render || r.render), allowFewerPages: b.allowFewerPages === true } });
+      return documents.index(r.path, { render: b.render || r.render, confirmChanges: b.confirmChanges === true || b.allowFewerPages === true });
     })],
     ['DELETE', /^\/api\/documents\/([A-Za-z0-9_-]{16})\/cache$/, withDocs(async ({ url }) => documents.clearCache(url.pathname.split('/')[3]))],
     ['GET', /^\/api\/documents\/([A-Za-z0-9_-]{16})\/original$/, withDocs(async ({ url }) => {
@@ -706,6 +706,7 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
       const extraHeaders = e instanceof HttpError && e.extra && e.extra['WWW-Authenticate'] ? e.extra : {};
       const body = { error: message };
       if (status === 409 && e.extra && e.extra.version !== undefined) body.version = e.extra.version;
+      if (status === 409 && e.extra && e.extra.changes) body.changes = e.extra.changes;
       send(res, status, body, { ...area, ...extraHeaders, ...extraHeadersRetry });
     }
   };

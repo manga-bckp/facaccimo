@@ -465,9 +465,23 @@ export default {
         this.$message.success(`${d.doc.pageCount} pages indexed`);
         this.loadDocPreviews(d);
       } catch (e) {
-        if (e.status === 409 && d.doc && (await this.$confirm({ title: 'Fewer pages', content: e.message + '. Reindex anyway? Published URLs for the missing pages will stop working.', positiveText: 'Reindex', type: 'warning' }))) {
-          d.doc = await cloudApi.reindexDocument(d.doc.id, { allowFewerPages: true });
-        } else this.$message.error(e.message);
+        const changes = e.status === 409 && d.doc && e.data && e.data.changes;
+        if (!changes) return this.$message.error(e.message);
+        // Preview exactly which published pages would show something else.
+        const label = { removed: 'removed', different: 'different image', unverified: 'cannot be compared' };
+        const list = changes.pages.slice(0, 12).map((p) => `page ${p.n}: ${label[p.change]}${p.now ? ` (${p.was} → ${p.now})` : ` (${p.was})`}`).join('\n');
+        const more = changes.pages.length > 12 ? `\n…and ${changes.pages.length - 12} more` : '';
+        const ok = await this.$confirm({
+          title: 'Replace published pages?',
+          content: `${e.message}.\nNow ${changes.oldPageCount} pages, new file ${changes.newPageCount}.\n${list}${more}\nEveryone reading these URLs will see the new content.`,
+          positiveText: 'Replace pages',
+          type: 'warning',
+        });
+        if (ok) {
+          d.doc = await cloudApi.reindexDocument(d.doc.id, { confirmChanges: true });
+          this.$message.success(`${d.doc.pageCount} pages indexed`);
+          this.loadDocPreviews(d);
+        }
       }
     },
     async clearDocCache() {

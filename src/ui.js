@@ -402,7 +402,8 @@ export function confirmAction(options = {}) {
         : dialog.info
     method.call(dialog, {
       title,
-      content,
+      // Multi-line messages (such as change previews) keep their line breaks.
+      content: typeof content === 'string' && content.includes('\n') ? () => h('div', { style: 'white-space: pre-line' }, content) : content,
       positiveText,
       negativeText,
       onPositiveClick: () => finish(true),

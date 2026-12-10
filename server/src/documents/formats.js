@@ -46,7 +46,7 @@ function pagesFromEntries(entries) {
     else if (e.encrypted) skipped.push({ name: e.name, reason: 'encrypted' });
     else if (NESTED_DOCUMENT.test(e.name)) skipped.push({ name: e.name, reason: 'nested archive or PDF (extract it and upload separately)' });
     else if (!PAGE_EXTENSIONS.test(e.name)) skipped.push({ name: e.name, reason: 'not an image' });
-    else pages.push({ entry: e.rawName || e.name, name: e.name, size: e.size });
+    else pages.push({ entry: e.rawName || e.name, name: e.name, size: e.size, crc: e.crc });
   }
   pages.sort((a, b) => naturalCompare(a.name, b.name));
   return { pages, skipped };
