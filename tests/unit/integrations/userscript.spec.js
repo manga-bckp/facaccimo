@@ -5,13 +5,13 @@ const SOURCE = fs.readFileSync(path.join(__dirname, '../../../integrations/cubar
 const GW = 'https://facaccimo-backend-236455003296.us-east1.run.app';
 const KEY = 'test-access-key-1234567890';
 
-function install({ store = { gatewayUrl: GW, accessKey: KEY }, respond } = {}) {
+function install({ store = { gatewayUrl: GW, accessKey: KEY }, respond, menu = {} } = {}) {
   const requests = [];
   const gm = {
     GM_getValue: (k, d) => (k in store ? store[k] : d),
     GM_setValue: (k, v) => { store[k] = v; },
     GM_deleteValue: (k) => { delete store[k]; },
-    GM_registerMenuCommand: () => {},
+    GM_registerMenuCommand: (name, fn) => { menu[name] = fn; },
     GM_xmlhttpRequest: (opts) => {
       requests.push(opts);
       Promise.resolve().then(() => respond(opts, requests.length));
@@ -138,4 +138,19 @@ describe('Cubari userscript', () => {
     expect(imgs[204].src).toMatch(/^blob:test\//);
     expect(revoked).toBe(5);
   }, 20000);
+
+  it('Test connection checks /health, which Cloud Run serves (it reserves /healthz)', async () => {
+    const menu = {};
+    const alerts = [];
+    const alertSpy = jest.spyOn(window, 'alert').mockImplementation((m) => alerts.push(m));
+    const { requests } = install({
+      menu,
+      respond: (opts) => opts.onload({ status: opts.url.endsWith('/health') ? 200 : 501, finalUrl: opts.url, responseText: '{}' }),
+    });
+    await menu['Test connection']();
+    alertSpy.mockRestore();
+    expect(requests[0].url).toBe(`${GW}/health`);
+    expect(requests[0].headers && requests[0].headers.Authorization).toBeUndefined();
+    expect(alerts[0]).toMatch(/^Gateway reachable, key accepted/);
+  });
 });

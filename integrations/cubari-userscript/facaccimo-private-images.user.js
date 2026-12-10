@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Facaccimo private images for Cubari
 // @namespace    facaccimo
-// @version      1.2.1
+// @version      1.2.2
 // @description  Loads private Facaccimo images and archive/PDF pages on cubari.moe. The access key is stored in Tampermonkey, never in this file.
 // @match        https://cubari.moe/*
 // @run-at       document-start
@@ -69,7 +69,7 @@
   });
   GM_registerMenuCommand('Test connection', async () => {
     try {
-      const r = await request('GET', gateway + '/healthz', { auth: false });
+      const r = await request('GET', gateway + '/health', { auth: false });
       if (r.status !== 200) throw new Error('health check answered ' + r.status);
       const probe = await request('POST', gateway + '/img-sign', { json: { paths: ['manga/__probe__.jpg'] } });
       if (probe.status === 401) throw new Error('the access key was rejected');

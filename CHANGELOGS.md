@@ -1,5 +1,6 @@
 # Changelog
 
+12.09.2026 — Point the userscript's Test connection at /health so it works against Cloud Run (integrations/cubari-userscript/, tests/unit/integrations/userscript.spec.js, docs/PROGRESS.md)
 12.09.2026 — Serve the backend health check on /health with the running revision, since Cloud Run's front end reserves /healthz (server/src/app.js, server/test/app.test.js)
 12.09.2026 — Allow MangaBaka cover images in the Content-Security-Policy so imported covers preview (csp.config.js, tests/unit/csp.spec.js)
 12.09.2026 — Read MangaBaka's current response format: string cover URLs, genres from genre tags, core and recurrent tag weights, and merged series followed to their replacement (src/model/MangaBaka.js, tests/unit/model/MangaBaka.spec.js)
