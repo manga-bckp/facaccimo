@@ -1,5 +1,20 @@
 const webpack = require('webpack');
 const { buildCsp } = require('./csp.config');
+const { buildInfo } = require('./build-info');
+
+const BUILD = buildInfo();
+process.env.VUE_APP_BUILD_INFO = JSON.stringify(BUILD);
+
+// Emits version.json next to index.html (fetched uncached to detect updates).
+class VersionFilePlugin {
+  apply(compiler) {
+    compiler.hooks.thisCompilation.tap('VersionFile', (compilation) => {
+      compilation.hooks.processAssets.tap({ name: 'VersionFile', stage: webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL }, () => {
+        compilation.emitAsset('version.json', new webpack.sources.RawSource(JSON.stringify(BUILD)));
+      });
+    });
+  }
+}
 const FAST = process.env.FAST === '1' && process.env.NODE_ENV !== 'production';
 
 module.exports = {
@@ -41,6 +56,7 @@ module.exports = {
       new webpack.ProvidePlugin({
         Buffer: ['buffer', 'Buffer'],
       }),
+      new VersionFilePlugin(),
     ],
   },
 };

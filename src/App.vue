@@ -29,6 +29,7 @@
       <h1 class="page-title">{{ pageTitle }}</h1>
       <p class="page-sub" v-if="pageSub">{{ pageSub }}</p>
     </header>
+    <VersionBadge/>
     <div v-if="mode === 'misconfigured'" class="section" role="alert">
       <div class="card"><div class="card-content"><div class="content">
         <p><b>Facaccimo is not configured.</b> This build has no Firebase/backend settings, so management is disabled.</p>
@@ -71,6 +72,7 @@ import CorsProxy from "@/CorsProxy";
 import CloudAccount from "@/components/CloudAccount";
 import CloudConnect from "@/pages/CloudConnect";
 import CollectionImport from "@/pages/CollectionImport";
+import VersionBadge from "@/components/VersionBadge";
 import { seriesFolder } from "@/collection/destination";
 import { gatewayUrl } from "@/cloud/api";
 import StorageBrowser from "@/pages/StorageBrowser";
@@ -106,7 +108,8 @@ export default {
     RecoveryPage,
     ChapterManager,
     HomePage,
-    SeriesManager
+    SeriesManager,
+    VersionBadge
   },
   computed: {
     draftLabel() {

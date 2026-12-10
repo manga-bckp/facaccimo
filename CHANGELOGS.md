@@ -1,5 +1,6 @@
 # Changelog
 
+12.10.2026 — Show the running version and commit in the corner of the app, check version.json without caching and offer a reload when a newer build is live (build-info.js, vue.config.js, src/components/VersionBadge.vue, src/App.vue, tests/unit/components/VersionBadge.spec.js, .github/workflows/deploy.yml)
 12.10.2026 — Add tests for content indexing, links, stale entries, consolidation, upload reuse, SHA-256, visual similarity, repeated pages and the NPC re-import (server/test/content.test.js, server/test/fixtures/strictBucket.js, server/test/aliases.test.js, tests/unit/cloud/dedupe.spec.js, tests/unit/collection/duplicates.spec.js, tests/unit/components/DuplicatesPanel.spec.js)
 12.10.2026 — Add a Duplicate files section to Maintenance: index, exact duplicate groups with references, compare, ignore, export, dry-run consolidation, optional visual similarity and repeated-page inspection (src/components/DuplicatesPanel.vue, src/collection/duplicates.js, src/pages/MaintenancePage.vue, src/App.vue, docs/DUPLICATES.md)
 12.10.2026 — Treat objects shared through links as in use in the unreferenced-image cleanup (src/pages/MaintenancePage.vue)

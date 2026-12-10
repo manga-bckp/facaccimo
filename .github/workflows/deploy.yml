@@ -58,7 +58,7 @@ jobs:
                 else
                   files=$(git diff --name-only "$BEFORE" "$GITHUB_SHA")
                   grep -qE '^server/(src/|package(-lock)?\.json$|Dockerfile$|\.dockerignore$)' <<<"$files" && backend=true
-                  grep -qE '^(src/|public/|package(-lock)?\.json$|vue\.config\.js$|csp\.config\.js$|babel\.config\.js$|jsconfig\.json$|\.browserslistrc$|\.env\.production$|firebase\.json$)' <<<"$files" && frontend=true
+                  grep -qE '^(src/|public/|package(-lock)?\.json$|vue\.config\.js$|csp\.config\.js$|build-info\.js$|babel\.config\.js$|jsconfig\.json$|\.browserslistrc$|\.env\.production$|firebase\.json$)' <<<"$files" && frontend=true
                   grep -qE '^(firestore\.rules|firebase\.json)$' <<<"$files" && rules=true
                 fi ;;
               *) echo "Unknown target $TARGET" >&2; exit 1 ;;
