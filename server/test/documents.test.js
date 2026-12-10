@@ -362,3 +362,65 @@ test('busy server answers 503 with Retry-After instead of queueing without bound
   assert.strictEqual(await first, 'first');
   assert.strictEqual(await second, 'second');
 });
+
+// RAR decoding is checked against real archives: libarchive's test fixtures
+// (RAR4/RAR5, solid, compressed, Unicode/Japanese, links, encrypted, damaged)
+// and stored RAR5 archives with image pages written by test/fixtures/rar/rar5writer.js.
+test('RAR/CBR: real RAR4/RAR5 fixtures decode, damaged and encrypted archives are refused', async () => {
+  const { openRar } = require('../src/documents/archives');
+  const uu = require('./fixtures/rar/uudecode');
+  const fx = (n) => uu(`${__dirname}/fixtures/rar/${n}.rar.uu`);
+  const limits = documentLimits({});
+  const files = async (n) => {
+    const a = await openRar(fx(n), limits);
+    const m = await a.extract(a.entries.map((e) => e.rawName));
+    return { a, m };
+  };
+  // RAR4 with directories and a symlink: the link is skipped, files decode.
+  const r4 = await files('rar');
+  assert.deepStrictEqual([...r4.m.keys()], ['test.txt', 'testdir/test.txt']);
+  assert.strictEqual(r4.m.get('test.txt').toString(), 'test text document\r\n');
+  // RAR4 best compression and Japanese names in nested directories.
+  assert.strictEqual((await files('rar_compress_best')).m.get('LibarchiveAddingTest.html').length, 20111);
+  const jp = await files('rar_unicode');
+  assert.ok([...jp.m.keys()].some((k) => k.startsWith('表だよ/') && k.includes('漢字')));
+  // RAR5: compressed, solid (one pass for every entry), Unicode, symlinks.
+  assert.strictEqual((await files('rar5_compressed')).m.get('test.bin').length, 1200);
+  const solid = await files('rar5_multiple_files_solid');
+  assert.strictEqual(solid.a.solid, true);
+  assert.deepStrictEqual([...solid.m.values()].map((b) => b.length), [4096, 4096, 4096, 4096]);
+  assert.ok((await files('rar5_unicode')).m.has('👋🌎.txt'));
+  assert.deepStrictEqual([...(await files('rar5_symlink')).m.keys()], ['file.txt']);
+  // Refused with a 422, never a crash or a short read.
+  for (const [n, re] of [['rar4_encrypted', /password/], ['rar5_encrypted', /password/], ['rar4_solid_encrypted', /password/], ['rar5_bad_tables', /CRC/], ['rar5_truncated_huff', /damaged/]]) {
+    await assert.rejects(files(n), (e) => e.status === 422 && re.test(e.message), n);
+  }
+});
+
+test('RAR/CBR: image pages served byte-identical, ordered, cached, non-images skipped', async (t) => {
+  const rar5 = require('./fixtures/rar/rar5writer');
+  const pages = [1, 2, 10].map((i) => jpeg(i, 2_000_000 + i));
+  const archive = rar5([['第3話/10.jpg', pages[2]], ['第3話/2.jpg', pages[1]], ['第3話/1.jpg', pages[0]], ['第3話/notes.jpg', Buffer.from('not an image')], ['../evil.jpg', pages[0]]]);
+  const ctx = await start();
+  t.after(() => ctx.server.close());
+  ctx.bucket.put('manga/S/3.cbr', archive);
+  const { status, body: doc } = await ctx.index('manga/S/3.cbr');
+  assert.strictEqual(status, 200, JSON.stringify(doc));
+  assert.deepStrictEqual(doc.pages.map((p) => p.name), ['第3話/1.jpg', '第3話/2.jpg', '第3話/10.jpg']);
+  assert.ok(doc.skipped.some((s) => s.reason.startsWith('not an image')) && doc.skipped.some((s) => s.reason === 'unsafe path'));
+  const fullBefore = ctx.bucket.reads.full;
+  const got = await Promise.all([3, 1, 2].map(async (n) => [n, Buffer.from(await (await ctx.page(doc.id, n)).arrayBuffer())]));
+  for (const [n, b] of got) assert.ok(b.equals(pages[n - 1]), `page ${n}`);
+  for (let n = 1; n <= 3; n++) assert.strictEqual((await ctx.page(doc.id, n)).status, 200);
+  assert.strictEqual(ctx.bucket.reads.full - fullBefore, archive.length, 'concurrent first reads share one download');
+  const generatedOnce = ctx.documents.stats.generated;
+  const after = ctx.bucket.reads.full;
+  await ctx.page(doc.id, 2);
+  assert.strictEqual(ctx.bucket.reads.full, after, 'cache hit');
+  assert.strictEqual(ctx.documents.stats.generated, generatedOnce);
+  // A corrupt copy fails indexing instead of publishing broken pages.
+  const bad = Buffer.from(archive);
+  bad[archive.indexOf(pages[1]) + 5000] ^= 0xff;
+  ctx.bucket.put('manga/S/bad.cbr', bad);
+  assert.strictEqual((await ctx.index('manga/S/bad.cbr')).status, 422);
+});

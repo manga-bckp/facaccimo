@@ -1,3 +1,4 @@
+const zlib = require('zlib');
 'use strict';
 
 // RAR (RAR4 and RAR5, via node-unrar-js) and 7Z (via 7z-wasm). Neither format
@@ -27,47 +28,67 @@ function checkTotals(entries, archiveBytes, limits) {
 }
 
 let unrarModule = null;
-async function openRar(data, limits, password) {
+const rarError = (e) => new DocumentError(/password/i.test(e.reason || e.message || '') ? 'The RAR archive is password protected' : `Unreadable or damaged RAR archive: ${e.reason || e.message}`);
+
+async function rarExtractor(data, password) {
   if (!unrarModule) unrarModule = require('node-unrar-js');
-  let extractor;
   try {
-    extractor = await unrarModule.createExtractorFromData({ data: data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength), password });
+    return await unrarModule.createExtractorFromData({ data: data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength), password });
   } catch (e) {
-    throw new DocumentError(`Unreadable RAR archive: ${e.reason || e.message}`);
+    throw rarError(e);
   }
-  let list;
-  try {
-    list = extractor.getFileList();
-  } catch (e) {
-    throw new DocumentError(/password/i.test(e.message || e.reason || '') ? 'The RAR archive is password protected' : `Unreadable RAR archive: ${e.reason || e.message}`);
-  }
+}
+
+async function openRar(data, limits, password) {
   const entries = [];
-  for (const h of list.fileHeaders) {
-    if (h.flags.directory) continue;
-    const name = safeEntryName(h.name);
-    entries.push({ name, rawName: h.name, size: h.unpSize, encrypted: !!h.flags.encrypted, solid: !!list.arcHeader.flags.solid, unsafe: !name });
+  const crcs = new Map();
+  let solid = false;
+  try {
+    const list = (await rarExtractor(data, password)).getFileList();
+    solid = !!list.arcHeader.flags.solid;
+    for (const h of list.fileHeaders) {
+      if (h.flags.directory) continue;
+      const name = safeEntryName(h.name);
+      crcs.set(h.name, h.crc);
+      entries.push({ name, rawName: h.name, size: h.unpSize, encrypted: !!h.flags.encrypted, solid, unsafe: !name });
+    }
+  } catch (e) {
+    if (e instanceof DocumentError) throw e;
+    throw rarError(e);
   }
   checkTotals(entries, data.length, limits);
   return {
     format: 'rar',
-    solid: !!list.arcHeader.flags.solid,
+    solid,
     entries,
-    // Extracts the requested entries in one pass.
-    extract(names) {
+    // Extracts the requested entries in one pass with a fresh extractor (the
+    // library cannot be reused after a pass). Links have no extracted data and
+    // are skipped instead of aborting the pass; every entry is checked against
+    // its declared size and CRC.
+    async extract(names) {
       const wanted = new Set(names);
       const out = new Map();
+      const extractor = await rarExtractor(data, password);
       let total = 0;
       try {
-        const { files } = extractor.extract({ files: (h) => wanted.has(h.name) });
+        const base = Object.getPrototypeOf(Object.getPrototypeOf(extractor));
+        const { files } = base.extract.call(extractor, { files: (h) => wanted.has(h.name) });
         for (const f of files) {
-          if (!f.extraction) continue;
-          total += f.extraction.length;
-          if (f.extraction.length > limits.maxEntryBytes || total > limits.maxTotalBytes) throw new DocumentError('Archive expands beyond safe limits');
-          out.set(f.fileHeader.name, Buffer.from(f.extraction));
+          const h = f.fileHeader;
+          if (h.flags.directory) continue;
+          const key = extractor.getExtractedFileName(h.name);
+          const stored = extractor.dataFiles[key];
+          if (!stored) continue;
+          const bytes = Buffer.from(stored.file.readAll());
+          delete extractor.dataFiles[key];
+          total += bytes.length;
+          if (bytes.length > limits.maxEntryBytes || total > limits.maxTotalBytes) throw new DocumentError('Archive expands beyond safe limits');
+          if (bytes.length !== h.unpSize || (h.crc && zlib.crc32(bytes) >>> 0 !== h.crc >>> 0)) throw new DocumentError(`Damaged RAR entry ${h.name} (size or CRC mismatch)`);
+          out.set(h.name, bytes);
         }
       } catch (e) {
         if (e instanceof DocumentError) throw e;
-        throw new DocumentError(/password/i.test(e.reason || e.message || '') ? 'The RAR archive is password protected' : `RAR extraction failed: ${e.reason || e.message}`);
+        throw rarError(e);
       }
       return out;
     },

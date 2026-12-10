@@ -185,7 +185,17 @@ function createDocuments({ bucket, store, limits, config, log = console, sniffIm
       };
     }
     const archive = kind.format === 'rar' ? await openRar(buf, limits) : await open7z(buf, limits);
-    const { pages, skipped } = pagesFromEntries(archive.entries);
+    const listed = pagesFromEntries(archive.entries);
+    // One verification pass: every page must decode, match its CRC and be an image.
+    const bytes = await archive.extract(listed.pages.map((p) => p.entry));
+    const pages = [];
+    const skipped = [...listed.skipped];
+    for (const p of listed.pages) {
+      const b = bytes.get(p.entry);
+      if (!b) skipped.push({ name: p.entry, reason: 'link or unreadable entry' });
+      else if (!sniffImage(b.subarray(0, 16))) skipped.push({ name: p.entry, reason: 'not an image (file signature)' });
+      else pages.push(p);
+    }
     return { kind, pages, skipped, warnings: archive.solid ? ['Solid archive: the first page request decompresses the whole archive once per server instance'] : [] };
   }
 
@@ -300,8 +310,11 @@ function createDocuments({ bucket, store, limits, config, log = console, sniffIm
     const buf = await whole(rec);
     if (rec.format === 'pdf') return engine.page(`${rec.id}@${rec.generation}`, buf, p.pdfPage, render);
     // RAR/7Z: decompress every page in one pass, keep them in the page cache.
-    const archive = rec.format === 'rar' ? await openRar(buf, limits) : await open7z(buf, limits);
-    const all = archive.extract(rec.manifest.map((m) => m.entry));
+    // Concurrent first requests share one decompression pass.
+    const all = await once(`x:${rec.id}@${rec.generation}`, async () => {
+      const archive = rec.format === 'rar' ? await openRar(buf, limits) : await open7z(buf, limits);
+      return archive.extract(rec.manifest.map((m) => m.entry));
+    });
     let wanted = null;
     rec.manifest.forEach((m, i) => {
       const bytes = all.get(m.entry);

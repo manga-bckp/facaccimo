@@ -1,5 +1,6 @@
 # Changelog
 
+12.09.2026 — Fix RAR/CBR extraction for archives with links, reject damaged entries by size and CRC, verify every page at indexing, share one decompression pass between concurrent reads, and test against real RAR4/RAR5 archives (server/src/documents/archives.js, server/src/documents/service.js, server/test/documents.test.js, server/test/fixtures/rar/)
 12.09.2026 — Add document-hosting rollout order, extend the acceptance test to 40 items and update the requirement audit (docs/INFRASTRUCTURE.md, docs/ACCEPTANCE.md, docs/PROGRESS.md)
 12.09.2026 — Document native archive and PDF hosting: URLs, records, engines, limits, caching and sizing (docs/DOCUMENTS.md)
 12.09.2026 — Restrict the CI workflow token to read-only contents (.github/workflows/ci.yml)
