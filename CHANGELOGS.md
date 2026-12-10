@@ -1,5 +1,6 @@
 # Changelog
 
+12.09.2026 — Update Firebase and gRPC dependencies to versions without known high-severity advisories (package-lock.json)
 12.09.2026 — Re-check every reference source right before cleanup deletes anything, and treat a truncated document listing as incomplete coverage (src/pages/MaintenancePage.vue, server/src/app.js)
 12.09.2026 — Add an on-demand storage sync that finds new, re-uploaded, changed, missing and failed archives and PDFs from listing metadata and indexes new ones (server/src/documents/service.js, server/src/app.js, server/test/documents.test.js, src/pages/MaintenancePage.vue, src/cloud/api.js)
 12.09.2026 — Run RAR/7Z/PDF work in its own one-job queue, lower the in-memory document limit to 128 MiB after measuring about 5x peak memory, add document benchmarks and update sizing to 2 GiB (server/src/documents/limits.js, server/src/documents/service.js, server/bench/documents.bench.js, docs/DOCUMENTS.md, docs/INFRASTRUCTURE.md)
