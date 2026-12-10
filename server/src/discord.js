@@ -1,9 +1,10 @@
 'use strict';
 
+const { memoryDeliveryStore } = require('./deliveries');
+
 const WEBHOOK_RE = /^https:\/\/(?:(?:ptb|canary)\.)?(?:discord|discordapp)\.com\/api\/webhooks\/(\d{5,25})\/([\w-]{20,200})$/;
 const MAX_MESSAGES = 20;
-const EVENTS = new Set(['newSeries', 'newChapter', 'chapterUpdate', 'metadata', 'delete', 'test']);
-const DEDUPE_TTL_MS = 24 * 60 * 60 * 1000;
+const EVENTS = new Set(['newSeries', 'newChapter', 'chapterUpdate', 'chapterDelete', 'metadata', 'delete', 'test']);
 
 class DiscordError extends Error {
   constructor(status, message) {
@@ -39,21 +40,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Holds the webhook URL server-side and sends messages on the client's behalf.
 // Failures are reported per message and never thrown back into manga operations.
-function createDiscord({ store, fetchImpl = fetch, wait = sleep, now = Date.now }) {
-  // Notifications already delivered, by the key the client derives from the
-  // published content. Instance-local: a retry reaching another instance
-  // within the window can still repeat a message (see docs/DISCORD.md).
-  const delivered = new Map();
-  const seen = (key) => {
-    const t = delivered.get(key);
-    if (t && now() - t < DEDUPE_TTL_MS) return true;
-    delivered.delete(key);
-    return false;
-  };
-  const remember = (key) => {
-    delivered.set(key, now());
-    if (delivered.size > 5000) delivered.delete(delivered.keys().next().value);
-  };
+function createDiscord({ store, deliveries = memoryDeliveryStore(), fetchImpl = fetch, wait = sleep, now = Date.now }) {
   async function post(url, message) {
     for (let attempt = 0; attempt < 4; attempt++) {
       let res;
@@ -65,7 +52,7 @@ function createDiscord({ store, fetchImpl = fetch, wait = sleep, now = Date.now 
           body: JSON.stringify({ ...message, allowed_mentions: { parse: [] } }),
         });
       } catch (e) {
-        if (attempt === 3) return { ok: false, error: 'Network error' };
+        if (attempt === 3) return { ok: false, error: 'Network error', uncertain: true };
         await wait(500 * 2 ** attempt);
         continue;
       }
@@ -79,7 +66,7 @@ function createDiscord({ store, fetchImpl = fetch, wait = sleep, now = Date.now 
         await wait(500 * 2 ** attempt);
         continue;
       }
-      return { ok: false, error: `Discord answered ${res.status}` };
+      return { ok: false, error: `Discord answered ${res.status}`, uncertain: res.status >= 500 };
     }
     return { ok: false, error: 'Rate limited' };
   }
@@ -111,14 +98,17 @@ function createDiscord({ store, fetchImpl = fetch, wait = sleep, now = Date.now 
       if (!messages.every(validMessage)) throw new DiscordError(400, 'A message exceeds Discord limits');
       if (b.event !== undefined && !EVENTS.has(b.event)) throw new DiscordError(400, 'Unknown event');
       const key = typeof b.dedupeKey === 'string' && /^[\w:.-]{8,200}$/.test(b.dedupeKey) ? b.dedupeKey : null;
-      if (key && seen(key)) return { results: [], sent: 0, failed: 0, duplicate: true };
       const saved = await store.read();
       if (!saved || !saved.url) throw new DiscordError(412, 'No Discord webhook is configured');
+      if (key) {
+        const existing = await deliveries.claim(key);
+        if (existing) return { results: [], sent: 0, failed: 0, duplicate: true, state: existing };
+      }
       const results = [];
       for (const m of messages) results.push(await post(saved.url, m));
       const failed = results.filter((r) => !r.ok).length;
-      if (key && !failed) remember(key);
-      return { results, sent: results.length - failed, failed };
+      if (key) await deliveries.finish(key, !failed ? 'sent' : results.some((r) => r.uncertain || r.ok) ? 'uncertain' : 'released');
+      return { results, sent: results.length - failed, failed, uncertain: results.some((r) => r.uncertain) };
     }],
     // Sends a short test message and reports Discord's answer.
     ['POST', '/api/discord/test', async () => {

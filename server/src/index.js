@@ -10,6 +10,7 @@ const { createApp } = require('./app');
 const { SecretStore } = require('./secrets');
 const { createGitHub } = require('./github');
 const { createDiscord } = require('./discord');
+const { firestoreDeliveryStore } = require('./deliveries');
 const { createSettings } = require('./settings');
 const { firestoreAliasStore, aliasResolver } = require('./aliases');
 const { createDocuments } = require('./documents/service');
@@ -44,6 +45,7 @@ if (config.firestore) {
   const { getFirestore } = require('firebase-admin/firestore');
   const db = getFirestore();
   services.settings = createSettings({ db });
+  services.discord = createDiscord({ store: new SecretStore(secrets, config.projectId, config.discordSecret), deliveries: firestoreDeliveryStore(db) });
   aliases = aliasResolver(firestoreAliasStore(db));
   documents = createDocuments({ bucket, store: firestoreDocumentStore(db), limits: documentLimits(), config, sniffImage: sniffImageType });
 }

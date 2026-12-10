@@ -603,7 +603,7 @@ export default {
             embeds.push(DiscordWebhook.buildEntryEmbed(entry.title, entry.diff, 0x5e6ad2, f.json));
           }
           this.rememberSavedSeries(f.name, f.json);
-          this.notifyDiscord(f.name, previous && previous.data, f.json, embeds);
+          this.notifyDiscord(f.name, previous && previous.data, f.json, embeds, { bulk: files.length > 1 });
         }
         this.$message.success('Published ' + files.length + ' series');
         await done(true);
@@ -781,12 +781,16 @@ export default {
     },
     // Only called after a successful push. Respects per-event preferences and
     // passes a content key so the same publish is never announced twice.
-    notifyDiscord(name, previous, current, embeds) {
+    notifyDiscord(name, previous, current, embeds, { bulk = false } = {}) {
       if (!this.discordWebhook || !embeds.length) return;
-      const event = shouldNotify(classifyChange(previous || null, current || null), discordPrefs(account.settings));
+      const event = shouldNotify(classifyChange(previous || null, current || null), discordPrefs(account.settings), { bulk });
       if (!event) return;
       const dedupeKey = `publish:${hashJson(name)}:${previous ? hashJson(previous) : "new"}:${current ? hashJson(current) : "deleted"}`;
-      DiscordWebhook.sendAll(this.discordWebhook, embeds, { event, dedupeKey }).catch(err => console.error('Discord webhook failed:', err && err.message));
+      // Publication already succeeded; a failed notification is reported, never rolled back.
+      DiscordWebhook.sendAll(this.discordWebhook, embeds, { event, dedupeKey }).catch(err => {
+        console.error('Discord webhook failed:', err && err.message);
+        this.$message.warning('Published, but the Discord notification failed: ' + ((err && err.message) || 'unknown error'));
+      });
     },
     postSaveSeries(name, series) {
       const previousSeries = this.originalSeries;

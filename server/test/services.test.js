@@ -265,3 +265,50 @@ test('settings and drafts use optimistic versioning and strip secrets', async (t
   assert.strictEqual(big.status, 413);
   assert.deepStrictEqual(scrub(JSON.parse('{"__proto__":{"x":1},"a":1}')), { a: 1 });
 });
+
+test('Discord idempotency is durable across instances, concurrent and retried sends', async (t) => {
+  const { memoryDeliveryStore, STALE_MS } = require('../src/deliveries');
+  let clock = 1_000_000;
+  const deliveries = memoryDeliveryStore(() => clock); // shared, as Firestore is between instances
+  let posts = 0;
+  let mode = 'ok';
+  const fetchImpl = async (url, opts = {}) => {
+    if (!opts.method) return { ok: true, status: 200 };
+    posts++;
+    await new Promise((r) => setTimeout(r, 5));
+    if (mode === 'down') return { ok: false, status: 400 };
+    if (mode === 'flaky') throw new Error('reset');
+    return { ok: true, status: 204 };
+  };
+  const hook = 'https://discord.com/api/webhooks/123456789/' + 'x'.repeat(60);
+  const instance = async () => {
+    const store = memoryStore();
+    const d = createDiscord({ store, deliveries, fetchImpl, wait: async () => {}, now: () => clock });
+    const s = await start({ discord: d });
+    t.after(() => s.server.close());
+    await s.req('/api/discord/webhook', { method: 'PUT', body: { url: hook } });
+    return (key) => s.req('/api/discord/send', { method: 'POST', body: { event: 'newChapter', dedupeKey: key, messages: [{ embeds: [{ title: 'c' }] }] } }).then((r) => r.json());
+  };
+  const a = await instance();
+  const b = await instance(); // another Cloud Run instance, or one after a restart
+  const results = await Promise.all([a('publish:k1'), b('publish:k1'), a('publish:k1')]);
+  assert.strictEqual(results.filter((r) => r.sent === 1).length, 1);
+  assert.strictEqual(posts, 1);
+  // A definite failure releases the key so a retried publish can notify.
+  mode = 'down';
+  assert.strictEqual((await a('publish:k2')).failed, 1);
+  mode = 'ok';
+  assert.strictEqual((await b('publish:k2')).sent, 1);
+  // Ambiguous failures are never re-sent automatically.
+  mode = 'flaky';
+  assert.strictEqual((await a('publish:k3')).uncertain, true);
+  mode = 'ok';
+  assert.deepStrictEqual([(await b('publish:k3')).duplicate, (await b('publish:k3')).state], [true, 'uncertain']);
+  // A claim left by a crashed instance is taken over once stale; records expire.
+  await deliveries.claim('publish:k4');
+  assert.strictEqual((await a('publish:k4')).duplicate, true);
+  clock += STALE_MS + 1;
+  assert.strictEqual((await a('publish:k4')).sent, 1);
+  clock += 8 * 24 * 60 * 60 * 1000;
+  assert.strictEqual((await a('publish:k1')).sent, 1);
+});

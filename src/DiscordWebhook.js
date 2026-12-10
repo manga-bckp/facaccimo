@@ -59,7 +59,11 @@ export default class DiscordWebhook {
         const messages = [];
         let current = [];
         let currentChars = 0;
-        for (const embed of embeds) {
+        const cut = (v, n) => (v && String(v).length > n ? String(v).slice(0, n - 1) + '…' : v);
+        for (const raw of embeds) {
+            // Clamp to Discord's per-embed limits so one long embed cannot sink its message.
+            const embed = { ...raw, title: cut(raw.title, 256), description: cut(raw.description, 4096) };
+            if (Array.isArray(raw.fields)) embed.fields = raw.fields.slice(0, 25).map((f) => ({ ...f, name: cut(f.name, 256), value: cut(f.value, 1024) }));
             const fieldChars = Array.isArray(embed.fields)
                 ? embed.fields.reduce((s, f) => s + String(f && f.name || '').length + String(f && f.value || '').length, 0)
                 : 0;
@@ -74,9 +78,12 @@ export default class DiscordWebhook {
             currentChars += embedChars;
         }
         if (current.length > 0) messages.push(current);
+        let failed = 0;
         for (let i = 0; i < messages.length; i++) {
-            await DiscordWebhook.send(webhookUrl, { embeds: messages[i] }, 1, { event: meta.event, dedupeKey: meta.dedupeKey ? `${meta.dedupeKey}:${i}` : undefined });
+            const ok = await DiscordWebhook.send(webhookUrl, { embeds: messages[i] }, 1, { event: meta.event, dedupeKey: meta.dedupeKey ? `${meta.dedupeKey}:${i}` : undefined });
+            if (!ok) failed++;
         }
+        if (failed) throw new Error(`${failed} of ${messages.length} Discord message(s) were not delivered`);
     }
 
     // Build one embed per changed entry. Each embed has a title (e.g.

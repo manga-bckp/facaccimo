@@ -96,5 +96,16 @@ describe('DiscordWebhook', () => {
       await DiscordWebhook.sendAll('https://discord.com/api/webhooks/123/abc', embeds);
       expect(global.fetch).toHaveBeenCalledTimes(1);
     });
+    it('clamps oversized embeds, splits at 10 embeds and reports undelivered messages', async () => {
+      global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 204 });
+      const embeds = Array.from({ length: 12 }, (_, i) => ({ title: 'T'.repeat(300), description: i ? 'd' : 'x'.repeat(5000) }));
+      await DiscordWebhook.sendAll('https://discord.com/api/webhooks/123/abc', embeds);
+      const sent = global.fetch.mock.calls.map((c) => JSON.parse(c[1].body).embeds);
+      expect(sent.every((m) => m.length <= 10)).toBe(true);
+      expect(sent.flat()).toHaveLength(12);
+      expect(sent.flat().every((e) => e.title.length <= 256 && e.description.length <= 4096)).toBe(true);
+      global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 400 });
+      await expect(DiscordWebhook.sendAll('https://discord.com/api/webhooks/123/abc', embeds.slice(0, 1))).rejects.toThrow(/not delivered/);
+    });
   });
 });

@@ -16,5 +16,10 @@ describe('Discord event classification', () => {
     expect(shouldNotify(['newChapter', 'metadata'], prefs)).toBe('newChapter');
     expect(shouldNotify(['newChapter'], discordPrefs({ discord: { enabled: false } }))).toBeNull();
     expect(shouldNotify([], prefs)).toBeNull();
+    expect(shouldNotify(['newChapter'], discordPrefs({ discord: { events: { bulk: false } } }), { bulk: true })).toBeNull();
+    expect(shouldNotify(['newChapter'], prefs, { bulk: true })).toBe('newChapter');
+  });
+  it('detects removed chapters', () => {
+    expect(classifyChange(base, { ...base, chapters: {} })).toEqual(['chapterDelete']);
   });
 });
