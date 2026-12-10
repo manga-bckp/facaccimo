@@ -68,6 +68,7 @@ export const cloudApi = {
   documents: (query) => cloudRequest('/api/documents', { query }),
   document: (id) => cloudRequest(`/api/documents/${encodeURIComponent(id)}`),
   reindexDocument: (id, opts = {}) => cloudRequest(`/api/documents/${encodeURIComponent(id)}/reindex`, { method: 'POST', body: opts }),
+  extractDocument: (id, folder) => cloudRequest(`/api/documents/${encodeURIComponent(id)}/extract`, { method: 'POST', body: { folder } }),
   clearDocumentCache: (id) => cloudRequest(`/api/documents/${encodeURIComponent(id)}/cache`, { method: 'DELETE' }),
   originalDocument: (id) => cloudRequest(`/api/documents/${encodeURIComponent(id)}/original`),
   documentStats: () => cloudRequest('/api/documents/stats'),

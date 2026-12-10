@@ -466,3 +466,20 @@ test('replacement never silently changes published pages', async (t) => {
   const r = await (await reindex(doc.id, { render: { format: 'webp', quality: 80 } })).json();
   assert.strictEqual(r.render.format, 'webp');
 });
+
+test('extracted mode on the server: pages written as images, never overwriting', async (t) => {
+  const ctx = await start({ FIRESTORE_ENABLED: '1' });
+  t.after(() => ctx.server.close());
+  const rar5 = require('./fixtures/rar/rar5writer');
+  ctx.bucket.put('manga/S/Chapter 4.cbr', rar5([['b/02.jpg', jpeg(2)], ['a/01.jpg', jpeg(1)]]));
+  const { body: doc } = await ctx.index('manga/S/Chapter 4.cbr');
+  const ex = (body) => ctx.api(`/api/documents/${doc.id}/extract`, 'POST', body);
+  assert.strictEqual((await ex({ folder: '../etc' })).status, 400);
+  assert.strictEqual((await ctx.api(`/api/documents/${doc.id}/extract`, 'POST', { folder: 'manga/S/Chapter 4' }, 'stranger')).status, 403);
+  const r = await (await ex({ folder: 'manga/S/Chapter 4' })).json();
+  assert.deepStrictEqual(r.pages, ['manga/S/Chapter 4/01.jpg', 'manga/S/Chapter 4/02.jpg']);
+  assert.ok(ctx.bucket.objects.get('manga/S/Chapter 4/01.jpg').body.equals(jpeg(1)));
+  assert.strictEqual((await ex({ folder: 'manga/S/Chapter 4' })).status, 200, 'repeat is idempotent');
+  ctx.bucket.put('manga/S/Other/01.jpg', jpeg(9));
+  assert.strictEqual((await ex({ folder: 'manga/S/Other' })).status, 409, 'different existing file is not overwritten');
+});

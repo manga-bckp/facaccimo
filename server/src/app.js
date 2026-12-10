@@ -608,6 +608,12 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
       const r = await documents.record(url.pathname.split('/')[3], true);
       return documents.index(r.path, { render: b.render || r.render, confirmChanges: b.confirmChanges === true || b.allowFewerPages === true });
     })],
+    ['POST', /^\/api\/documents\/([A-Za-z0-9_-]{16})\/extract$/, withDocs(async ({ url, body }) => {
+      const b = await body();
+      const folder = objectPath(String(b.folder || '')).replace(/\/+$/, '');
+      if (!folder || folder === config.imagePrefix.replace(/\/$/, '')) throw new HttpError(400, 'Choose a folder for the extracted pages');
+      return documents.extractTo(url.pathname.split('/')[3], folder, { checkPath: (p) => checkReserved(p) });
+    })],
     ['DELETE', /^\/api\/documents\/([A-Za-z0-9_-]{16})\/cache$/, withDocs(async ({ url }) => documents.clearCache(url.pathname.split('/')[3]))],
     ['GET', /^\/api\/documents\/([A-Za-z0-9_-]{16})\/original$/, withDocs(async ({ url }) => {
       const r = await documents.record(url.pathname.split('/')[3]);

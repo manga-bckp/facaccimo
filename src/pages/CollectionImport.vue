@@ -48,8 +48,10 @@
           <label class="label" for="ci-mode">Archives and PDFs</label>
           <select id="ci-mode" v-model="storageMode" class="input">
             <option value="native">Store intact, serve pages (native)</option>
-            <option value="extracted">Extract images before upload (ZIP/CBZ only)</option>
+            <option value="extracted">Extract pages to ordinary images</option>
           </select>
+          <label v-if="storageMode === 'extracted' || hasExtractChoice" class="checkbox"><input type="checkbox" v-model="keepOriginal"> Keep the original files too</label>
+          <p v-if="storageMode === 'extracted' || hasExtractChoice" class="help">ZIP/CBZ are extracted in this browser. RAR, 7Z and PDF are uploaded intact and their pages written as images by your backend (PDF pages use the render settings below; full-page JPEGs are kept byte-identical).</p>
           <label class="label" for="ci-conc">Parallel uploads</label>
           <input id="ci-conc" v-model.number="concurrency" class="input narrow" type="number" min="1" max="12">
         </div>
@@ -85,8 +87,8 @@
                 <td>{{ a.volume }}</td><td>{{ a.title }}</td><td></td>
                 <td><code>{{ a.path }}</code></td><td>archive</td>
                 <td class="help" v-if="modeFor(a) === 'native'">Stored intact; pages served from <code>{{ a.path }}</code><span v-if="docs[a.path]"> · {{ docs[a.path].status === 'ready' ? docs[a.path].pageCount + ' pages' : docs[a.path].error || docs[a.path].status }}</span>
-                  <select v-model="a.mode" class="input inline" :aria-label="'Storage mode for ' + a.path"><option :value="undefined">Default</option><option value="native">Native</option><option v-if="extractable(a)" value="extracted">Extract</option></select></td>
-                <td class="help" v-else>Extracted to <code>{{ archiveFolder(a) }}/</code>
+                  <select v-model="a.mode" class="input inline" :aria-label="'Storage mode for ' + a.path"><option :value="undefined">Default</option><option value="native">Native</option><option value="extracted">Extract</option></select></td>
+                <td class="help" v-else>Extracted to <code>{{ archiveFolder(a) }}/</code><span v-if="modeFor(a) === 'server-extracted'"> by the backend<span v-if="docs[a.path]"> · {{ docs[a.path].extracted ? docs[a.path].extracted + ' pages' : docs[a.path].error || docs[a.path].status }}</span></span>
                   <select v-model="a.mode" class="input inline" :aria-label="'Storage mode for ' + a.path"><option :value="undefined">Default</option><option value="native">Native</option><option value="extracted">Extract</option></select></td>
               </tr>
             </tbody>
@@ -202,6 +204,8 @@ export default {
       showExcluded: false,
       policy: uploads.chapterPolicy || 'skip',
       storageMode: uploads.storageMode || 'native',
+      keepOriginal: false,
+      serverExtracted: new Set(),
       docs: {},
       concurrency: uploads.concurrency || 4,
       stats: {},
@@ -218,6 +222,9 @@ export default {
     };
   },
   computed: {
+    hasExtractChoice() {
+      return !!(this.plan && this.plan.series.some((x) => x.archives.some((a) => a.mode === 'extracted')));
+    },
     existingList() {
       return this.existing.map((s) => ({ name: s.name, title: s.data && s.data.title }));
     },
@@ -291,15 +298,17 @@ export default {
     extractable(a) {
       return EXTRACTABLE_EXTENSIONS.has(extensionOf(a.path));
     },
-    // Per-archive choice, else the import-wide default; only ZIP/CBZ can be extracted in the browser.
+    // Per-archive choice, else the import-wide default. ZIP/CBZ are extracted in
+    // the browser; other formats are uploaded and extracted by the backend.
     modeFor(a) {
       const mode = a.mode || this.storageMode;
-      return mode === 'extracted' && this.extractable(a) ? 'extracted' : 'native';
+      if (mode !== 'extracted') return 'native';
+      return this.extractable(a) ? 'extracted' : 'server-extracted';
     },
     // Indexes uploaded archives/PDFs and turns each into a chapter of document page references.
     async indexDocuments(uploadedPaths) {
       for (const s of this.plan.series.filter((x) => x.include)) {
-        for (const a of s.archives.filter((x) => x.include && this.modeFor(x) === 'native')) {
+        for (const a of s.archives.filter((x) => x.include && this.modeFor(x) !== 'extracted')) {
           const objectPath = PREFIX + a.path;
           if (!uploadedPaths.has(objectPath)) {
             this.docs = { ...this.docs, [a.path]: { status: 'not uploaded' } };
@@ -311,7 +320,19 @@ export default {
             this.docs = { ...this.docs, [a.path]: { id: doc.id, status: doc.status, pageCount: doc.pageCount, warnings: doc.warnings, skipped: doc.skipped.length } };
             const info = parseChapterName(a.path.split('/').pop());
             const folder = this.archiveFolder(a);
-            s.chapters = s.chapters.filter((c) => c.document !== doc.id);
+            s.chapters = s.chapters.filter((c) => c.document !== doc.id && c.folder !== folder.slice(s.name.length + 1));
+            if (this.modeFor(a) === 'server-extracted') {
+              const x = await cloudApi.extractDocument(doc.id, PREFIX + folder);
+              x.pages.forEach((p) => this.serverExtracted.add(p));
+              s.chapters.push({
+                folder: folder.slice(s.name.length + 1), number: a.number ?? info.number ?? (s.archives.length === 1 && !s.chapters.length ? 1 : null), volume: a.volume || '', title: a.title || '',
+                group: '', kind: 'chapter', include: true, notes: doc.warnings || [], pages: x.pages.map((p) => p.slice(PREFIX.length)),
+              });
+              this.docs = { ...this.docs, [a.path]: { ...this.docs[a.path], extracted: x.pages.length } };
+              // The original was uploaded by this import; remove it unless asked to keep it.
+              if (!this.keepOriginal) await cloudApi.remove(objectPath, undefined, true).catch((e) => this.$message.warning(`${a.path}: extracted, but the original could not be removed (${e.message})`));
+              continue;
+            }
             s.chapters.push({
               folder: folder.slice(s.name.length + 1), number: a.number ?? info.number ?? (s.archives.length === 1 && !s.chapters.length ? 1 : null), volume: a.volume || '', title: a.title || '',
               group: '', kind: 'chapter', include: true, notes: doc.warnings || [], document: doc.id,
@@ -477,7 +498,7 @@ export default {
       const tasks = [];
       for (const s of this.plan.series.filter((x) => x.include)) {
         if (s.cover) tasks.push({ path: PREFIX + s.cover, file: this.files.get(s.cover), size: this.files.get(s.cover).size, label: `${s.name} cover` });
-        for (const a of s.archives.filter((x) => x.include && this.modeFor(x) === 'native')) {
+        for (const a of s.archives.filter((x) => x.include && this.modeFor(x) !== 'extracted')) {
           tasks.push({ path: PREFIX + a.path, file: this.files.get(a.path), size: this.files.get(a.path).size, label: `${s.name} ${a.path.split('/').pop()}` });
         }
         for (const c of s.chapters.filter((x) => x.include && !x.document)) {
@@ -514,7 +535,7 @@ export default {
       this.extracting = '';
     },
     uploadedPaths() {
-      return new Set(this.queue.tasks.filter((t) => t.status === STATUS.DONE || (t.status === STATUS.SKIPPED && t.note === 'Already uploaded')).map((t) => t.path));
+      return new Set([...this.queue.tasks.filter((t) => t.status === STATUS.DONE || (t.status === STATUS.SKIPPED && t.note === 'Already uploaded')).map((t) => t.path), ...this.serverExtracted]);
     },
     async retryIndexing() {
       await this.indexDocuments(this.uploadedPaths());

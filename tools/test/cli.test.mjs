@@ -163,3 +163,46 @@ test('native mode uploads archives intact and indexes each unchanged document on
   await upload(root, { bucket, state, log: () => {}, indexer });
   assert.strictEqual(indexed.length, 1);
 });
+
+test('extracted mode: RAR, 7Z and PDF pages are extracted locally, uploaded and published', async () => {
+  const { createRequire } = await import('node:module');
+  const require = createRequire(import.meta.url);
+  const rar5 = require('../../server/test/fixtures/rar/rar5writer.js');
+  const { PDFDocument, rgb } = require('../../server/node_modules/pdf-lib');
+  const { createCanvas } = require('../../server/node_modules/@napi-rs/canvas');
+  const SevenZip = require('../../server/node_modules/7z-wasm');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'fx-'));
+  const dir = path.join(root, 'Mixed');
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, 'Chapter 1.cbr'), rar5([['02.jpg', JPEG('r2')], ['01.jpg', JPEG('r1')], ['notes.txt', Buffer.from('x')]]));
+  const sz = await (SevenZip.default || SevenZip)({ print() {}, printErr() {} });
+  sz.FS.mkdir('/s');
+  sz.FS.writeFile('/s/1.jpg', JPEG('s1'));
+  sz.callMain(['a', '-ms=on', '/o.cb7', '/s/*']);
+  await fs.writeFile(path.join(dir, 'Chapter 2.cb7'), Buffer.from(sz.FS.readFile('/o.cb7')));
+  const c = createCanvas(200, 300);
+  c.getContext('2d').fillRect(0, 0, 200, 300);
+  const jpg = Buffer.from(await c.encode('jpeg', 85));
+  const pdf = await PDFDocument.create();
+  pdf.addPage([100, 150]).drawImage(await pdf.embedJpg(new Uint8Array(jpg)), { x: 0, y: 0, width: 100, height: 150 });
+  pdf.addPage([100, 150]).drawRectangle({ x: 10, y: 10, width: 50, height: 50, color: rgb(1, 0, 0) });
+  await fs.writeFile(path.join(dir, 'Chapter 3.pdf'), Buffer.from(await pdf.save()));
+
+  const gcs = fakeGcs({});
+  const bucket = new Bucket('kanashii-images', { fetchImpl: gcs.fetchImpl, tokenSource: async () => 'token' });
+  const state = await new StateFile(path.join(root, 'state.json')).load();
+  const r = await upload(root, { bucket, state, log: () => {}, mode: 'extracted' });
+  assert.strictEqual(r.stats.failed, 0, JSON.stringify(state.data.failed));
+  assert.ok(Buffer.from(gcs.objects.get('manga/Mixed/Chapter 1/01.jpg').data).equals(JPEG('r1')), 'archive bytes preserved');
+  assert.ok(!gcs.objects.has('manga/Mixed/Chapter 1.cbr'), 'original not kept by default');
+  assert.ok(Buffer.from(gcs.objects.get('manga/Mixed/Chapter 3/001.jpg').data).equals(jpg), 'full-page JPEG extracted losslessly');
+  assert.ok(gcs.objects.has('manga/Mixed/Chapter 3/002.png'), 'vector page rendered');
+  assert.deepStrictEqual(state.data.extracted['Mixed/Chapter 1.cbr'].pages, ['Mixed/Chapter 1/01.jpg', 'Mixed/Chapter 1/02.jpg']);
+
+  const out = path.join(root, 'out');
+  await buildJson(root, { bucket, out, gateway: 'https://gw.example', state });
+  const json = JSON.parse(await fs.readFile(path.join(out, (await fs.readdir(out)).find((n) => n.endsWith('.json'))), 'utf8'));
+  const urls = Object.values(json.chapters).flatMap((ch) => Object.values(ch.groups).flat());
+  assert.ok(urls.includes('https://gw.example/img/manga/Mixed/Chapter%201/01.jpg'), JSON.stringify(json.chapters));
+  assert.strictEqual(Object.keys(json.chapters).length, 3);
+});

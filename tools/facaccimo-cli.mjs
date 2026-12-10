@@ -19,6 +19,10 @@ const { sniffImageType, typeForName } = require('../server/src/security.js');
 const { sniffDocument } = require('../server/src/documents/formats.js');
 const { createDocuments } = require('../server/src/documents/service.js');
 const { documentLimits } = require('../server/src/documents/limits.js');
+const { openRar, open7z, safeEntryName } = require('../server/src/documents/archives.js');
+const { pagesFromEntries } = require('../server/src/documents/formats.js');
+const { PdfEngine } = require('../server/src/documents/pdf.js');
+const { normalizeRender } = require('../server/src/documents/service.js');
 import { restDocumentStore } from './firestoreRest.mjs';
 import { parseChapterName } from '../src/collection/detect.js';
 
@@ -71,14 +75,14 @@ export function md5File(file) {
 export class StateFile {
   constructor(file) {
     this.file = file;
-    this.data = { version: STATE_VERSION, hashes: {}, uploaded: {}, failed: {}, documents: {} };
+    this.data = { version: STATE_VERSION, hashes: {}, uploaded: {}, failed: {}, documents: {}, extracted: {} };
     this.dirty = 0;
   }
 
   async load() {
     try {
       const d = JSON.parse(await fsp.readFile(this.file, 'utf8'));
-      if (d.version === STATE_VERSION) this.data = { hashes: {}, uploaded: {}, failed: {}, documents: {}, ...d };
+      if (d.version === STATE_VERSION) this.data = { hashes: {}, uploaded: {}, failed: {}, documents: {}, extracted: {}, ...d };
     } catch (e) {
       if (e.code !== 'ENOENT') throw e;
     }
@@ -203,11 +207,12 @@ function defaultToken(refresh = false) {
 }
 
 // Every object to store for the detected collection, mirroring the browser importer.
-const EXTRACTABLE = /\.(zip|cbz)$/i;
+const DOCUMENT_EXT = /\.(zip|cbz|rar|cbr|7z|cb7|pdf)$/i;
 
 // mode 'native': archives and PDFs are uploaded intact and indexed;
-// mode 'extracted': ZIP/CBZ images are extracted and uploaded (other formats stay native).
-export function uploadPlan(detected, mode = 'native') {
+// mode 'extracted': their pages are extracted locally and uploaded as images
+// (keepOriginal also uploads and indexes the original file).
+export function uploadPlan(detected, mode = 'native', { keepOriginal = false } = {}) {
   const files = [];
   const archives = [];
   const documents = [];
@@ -215,8 +220,9 @@ export function uploadPlan(detected, mode = 'native') {
     if (s.cover) files.push(s.cover);
     for (const c of s.chapters) if (c.kind !== 'loose') files.push(...c.pages);
     for (const a of s.archives) {
-      if (mode === 'extracted' && EXTRACTABLE.test(a.path)) {
-        if (a.number !== null) archives.push(a);
+      if (mode === 'extracted') {
+        archives.push(a);
+        if (keepOriginal) documents.push(a.path);
       } else documents.push(a.path);
     }
   }
@@ -281,10 +287,10 @@ export function summary(detected) {
   };
 }
 
-export async function upload(root, { bucket, prefix = 'manga/', concurrency = 4, state, dryRun = false, mode = 'native', indexer = null, log = console.log }) {
+export async function upload(root, { bucket, prefix = 'manga/', concurrency = 4, state, dryRun = false, mode = 'native', keepOriginal = false, render, indexer = null, log = console.log }) {
   const { files, detected } = await scan(root);
   const byPath = new Map(files.map((f) => [f.path, f]));
-  const plan = uploadPlan(detected, mode);
+  const plan = uploadPlan(detected, mode, { keepOriginal });
   log(`Listing gs://${bucket.name}/${prefix} …`);
   const remote = await bucket.listAll(prefix);
   const s = { total: plan.files.length, done: 0, skipped: 0, failed: 0, conflicts: [], bytes: 0, totalBytes: plan.files.reduce((n, p) => n + byPath.get(p).size, 0) };
@@ -323,7 +329,7 @@ export async function upload(root, { bucket, prefix = 'manga/', concurrency = 4,
       state.touch();
       await state.save();
     });
-    for (const a of plan.archives) await uploadArchive(root, a, { bucket, prefix, remote, state, s, dryRun });
+    for (const a of plan.archives) await uploadArchive(root, a, { bucket, prefix, remote, state, s, dryRun, render });
     // Index uploaded documents; an unchanged, already indexed document is not indexed again.
     if (!dryRun && indexer) {
       for (const rel of plan.documents) {
@@ -351,28 +357,69 @@ export async function upload(root, { bucket, prefix = 'manga/', concurrency = 4,
 }
 
 // Chapter archives are extracted to a folder named after the archive.
-async function uploadArchive(root, a, { bucket, prefix, remote, state, s, dryRun }) {
-  const folder = a.path.replace(/\.(zip|cbz)$/i, '');
+// Pages of a local archive or PDF, in reading order, as [{ name, bytes }].
+// Archive images keep their original bytes; PDF pages are the embedded image
+// when it faithfully represents the page, otherwise a full render.
+export async function documentPages(file, { render } = {}) {
+  const limits = documentLimits(process.env);
+  if (/\.(zip|cbz)$/i.test(file)) {
+    const { images } = await readArchive(await fs.openAsBlob(file));
+    return Promise.all(images.map(async (img) => ({ name: img.name, bytes: Buffer.from(await img.blob.arrayBuffer()) })));
+  }
+  const buf = await fsp.readFile(file);
+  if (/\.pdf$/i.test(file)) {
+    const engine = new PdfEngine(limits);
+    try {
+      const info = await engine.info(file, buf);
+      const r = normalizeRender(render);
+      const out = [];
+      for (const p of info.pages) {
+        const { bytes, contentType } = await engine.page(file, buf, p.page, r);
+        const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[contentType] || 'png';
+        out.push({ name: `${String(p.page).padStart(3, '0')}.${ext}`, bytes });
+      }
+      return out;
+    } finally {
+      engine.close();
+    }
+  }
+  const archive = /\.(rar|cbr)$/i.test(file) ? await openRar(buf, limits) : await open7z(buf, limits);
+  const { pages } = pagesFromEntries(archive.entries);
+  const bytes = await archive.extract(pages.map((p) => p.entry));
+  return pages.filter((p) => bytes.has(p.entry)).map((p) => ({ name: safeEntryName(p.name).split('/').pop(), bytes: bytes.get(p.entry) }));
+}
+
+// Extracted pages are stored in a folder named after the document.
+async function uploadArchive(root, a, { bucket, prefix, remote, state, s, dryRun, render }) {
+  const folder = a.path.replace(DOCUMENT_EXT, '');
   try {
-    const { images } = await readArchive(await fs.openAsBlob(path.join(root, a.path)));
-    for (const img of images) {
-      const bytes = Buffer.from(await img.blob.arrayBuffer());
-      const md5 = crypto.createHash('md5').update(bytes).digest('base64');
-      const rel = `${folder}/${img.name}`;
+    const pages = await documentPages(path.join(root, a.path), { render });
+    const done = [];
+    const names = new Set();
+    for (const img of pages) {
+      let name = img.name;
+      for (let i = 2; names.has(name); i++) name = img.name.replace(/(\.\w+)$/, `_${i}$1`);
+      names.add(name);
+      const md5 = crypto.createHash('md5').update(img.bytes).digest('base64');
+      const rel = `${folder}/${name}`;
       const existing = remote.get(prefix + rel);
       s.total++;
-      if (existing && existing.md5 === md5) s.skipped++;
-      else if (existing) {
+      if (existing && existing.md5 === md5) {
+        s.skipped++;
+        done.push(rel);
+      } else if (existing) {
         s.failed++;
         state.data.failed[rel] = 'A different file is already stored at this path (not overwritten)';
       } else if (!dryRun) {
-        const type = sniffImageType(bytes.subarray(0, 16));
+        const type = sniffImageType(img.bytes.subarray(0, 16));
         if (!type) throw new Error(`${img.name} is not an image`);
-        await bucket.upload(prefix + rel, bytes, type, md5);
+        await bucket.upload(prefix + rel, img.bytes, type, md5);
         state.data.uploaded[rel] = md5;
         s.done++;
+        done.push(rel);
       } else s.done++;
     }
+    if (!dryRun && done.length === pages.length) state.data.extracted[a.path] = { folder, pages: done };
   } catch (e) {
     s.failed++;
     state.data.failed[a.path] = e.message;
@@ -385,9 +432,17 @@ export async function buildJson(root, { bucket, prefix = 'manga/', existingDir, 
   const { detected } = await scan(root);
   // Indexed documents become chapters made of document page references.
   const docs = (state && state.data.documents) || {};
+  const extracted = (state && state.data.extracted) || {};
   const ready = new Set();
   for (const s of detected.series) {
     for (const a of s.archives) {
+      const x = extracted[a.path];
+      if (x) {
+        // Extracted pages take precedence over a kept original.
+        const info = parseChapterName(a.path.split('/').pop());
+        s.chapters.push({ folder: x.folder.slice(s.name.length + 1), number: a.number ?? info.number ?? (s.archives.length === 1 && !s.chapters.length ? 1 : null), volume: a.volume || '', title: a.title || '', group: '', kind: 'chapter', pages: x.pages });
+        continue;
+      }
       const d = docs[a.path];
       if (!d || d.status !== 'ready') continue;
       const info = parseChapterName(a.path.split('/').pop());
@@ -457,7 +512,7 @@ async function main() {
   if (!command || command === 'help' || !root) {
     console.log(`Usage:
   node tools/facaccimo-cli.mjs scan   <collection folder>
-  node tools/facaccimo-cli.mjs upload <collection folder> --bucket kanashii-images [--mode native|extracted] [--concurrency 4] [--dry-run] [--state file] [--project facaccimo-and-imgs]
+  node tools/facaccimo-cli.mjs upload <collection folder> --bucket kanashii-images [--mode native|extracted] [--keep-original] [--format png|webp|jpeg] [--dpi 150] [--quality 90] [--pdf-mode auto|render] [--concurrency 4] [--dry-run] [--state file] [--project facaccimo-and-imgs]
   node tools/facaccimo-cli.mjs json   <collection folder> --bucket kanashii-images --gateway https://… [--existing <series json folder>] --out <folder>
 See docs/CLI.md.`);
     process.exit(command ? 1 : 0);
@@ -475,7 +530,8 @@ See docs/CLI.md.`);
     const mode = opts.mode === 'extracted' ? 'extracted' : 'native';
     const project = opts.project || process.env.GOOGLE_CLOUD_PROJECT || 'facaccimo-and-imgs';
     const indexer = localIndexer({ root, bucket, prefix, project });
-    const r = await upload(root, { bucket, prefix, concurrency: Math.min(16, Math.max(1, Number(opts.concurrency) || 4)), state, dryRun: !!opts['dry-run'], mode, indexer });
+    const render = { format: opts.format || 'png', dpi: Number(opts.dpi) || 150, quality: Number(opts.quality) || 90, mode: opts['pdf-mode'] || 'auto' };
+    const r = await upload(root, { bucket, prefix, concurrency: Math.min(16, Math.max(1, Number(opts.concurrency) || 4)), state, dryRun: !!opts['dry-run'], mode, keepOriginal: !!opts['keep-original'], render, indexer });
     console.log(`${r.stats.done} ${opts['dry-run'] ? 'would upload' : 'uploaded'}, ${r.stats.skipped} already stored, ${r.stats.failed} failed, ${r.requests} storage requests.`);
     if (r.stats.failed) console.log('Run the same command again to retry failures; details are in the report.');
     return writeReport('upload', { stats: r.stats, failed: state.data.failed, summary: summary(r.detected) });

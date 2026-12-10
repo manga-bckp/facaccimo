@@ -37,8 +37,12 @@ npm run migrate -- upload "$env:USERPROFILE\Documents\GitHub\manga" --bucket kan
   The document record is written to Firestore with your own `gcloud` login (no key file); `--project` defaults to
   `facaccimo-and-imgs`. An unchanged, already indexed document is not indexed again. `build-json` turns indexed
   documents into chapters whose pages are `/doc/<id>/<page>` URLs (pass the same `--state` file).
-- `--mode extracted`: ZIP/CBZ chapters are extracted with the same size, ratio and path-traversal limits as the
-  browser; other document types stay native.
+- `--mode extracted`: every archive and PDF is processed on your computer and its pages uploaded as ordinary
+  images to a folder named after the file (`Chapter 3.cbr` → `Chapter 3/`). Archive images keep their exact bytes
+  (RAR/7Z entries are checked by CRC). A PDF page that is one full-page JPEG is kept byte-identical; any other page
+  is rendered (`--format png|webp|jpeg`, `--dpi`, `--quality`, `--pdf-mode render` to always render). Existing
+  different files are never overwritten; reruns skip identical pages. `--keep-original` also uploads and indexes the
+  original file. `build-json` publishes extracted chapters from the state file.
 
 ## 3. Series JSON
 

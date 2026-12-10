@@ -367,6 +367,34 @@ function createDocuments({ bucket, store, limits, config, log = console, sniffIm
     return { bytes: wanted };
   }
 
+  // Extracted-image mode for documents uploaded intact: writes every page as an
+  // ordinary image under `folder`. Archive pages keep their original bytes; PDF
+  // pages use the record's render settings. Existing objects are never
+  // overwritten (identical bytes count as done).
+  async function extractTo(id, folder, { checkPath = async () => {} } = {}) {
+    const rec = await record(id, true);
+    if (rec.status !== 'ready') throw new DocumentError('The document is not indexed yet', 409);
+    const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif' };
+    const used = new Set();
+    const written = [];
+    for (let n = 1; n <= rec.manifest.length; n++) {
+      const { bytes, contentType } = await page(id, n);
+      const m = rec.manifest[n - 1];
+      let base = rec.format === 'pdf' ? String(n).padStart(3, '0') : m.name.split('/').pop().replace(/\.[^.]+$/, '');
+      while (used.has(base)) base += '_';
+      used.add(base);
+      const name = `${folder}/${base}.${ext[contentType] || 'img'}`;
+      await checkPath(name);
+      const md5 = crypto.createHash('md5').update(bytes).digest('base64');
+      const file = bucket.file(name);
+      const [current] = await file.getMetadata().catch((e) => (e.code === 404 ? [null] : Promise.reject(e)));
+      if (current && current.md5Hash !== md5) throw new DocumentError(`A different file is already stored at ${name}`, 409);
+      if (!current) await file.save(bytes, { contentType, resumable: false, validation: 'md5', preconditionOpts: { ifGenerationMatch: 0 } });
+      written.push(name);
+    }
+    return { id, folder, pages: written };
+  }
+
   async function clearCache(id) {
     invalidate(id);
     let removed = 0;
@@ -401,7 +429,7 @@ function createDocuments({ bucket, store, limits, config, log = console, sniffIm
     }
   }
 
-  return { index, page, record, publicRecord, clearCache, onMove, documentsAt, markDeleted, invalidate, stats, store, normalizeRender, ID_RE };
+  return { index, page, record, publicRecord, clearCache, extractTo, onMove, documentsAt, markDeleted, invalidate, stats, store, normalizeRender, ID_RE };
 }
 
 module.exports = { createDocuments, normalizeRender, ByteLru, Gate, DEFAULT_RENDER };
