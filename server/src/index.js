@@ -6,7 +6,7 @@ const { SecretManagerServiceClient } = require('@google-cloud/secret-manager');
 const { initializeApp, applicationDefault } = require('firebase-admin/app');
 const { getAuth } = require('firebase-admin/auth');
 const { loadConfig } = require('./config');
-const { createApp } = require('./app');
+const { createApp, HttpError, isCode } = require('./app');
 const { SecretStore } = require('./secrets');
 const { createGitHub } = require('./github');
 const { createDiscord } = require('./discord');
@@ -14,6 +14,7 @@ const { createRelay } = require('./relay');
 const { firestoreDeliveryStore } = require('./deliveries');
 const { createSettings } = require('./settings');
 const { firestoreAliasStore, aliasResolver } = require('./aliases');
+const { createContent, firestoreContentStore } = require('./content');
 const { createDocuments } = require('./documents/service');
 const { firestoreDocumentStore } = require('./documents/store');
 const { documentLimits } = require('./documents/limits');
@@ -42,6 +43,7 @@ const services = {
 };
 let aliases = null;
 let documents = null;
+let content = null;
 const bucket = new Storage().bucket(config.bucket);
 if (config.firestore) {
   const { getFirestore } = require('firebase-admin/firestore');
@@ -50,12 +52,14 @@ if (config.firestore) {
   services.discord = createDiscord({ store: new SecretStore(secrets, config.projectId, config.discordSecret), deliveries: firestoreDeliveryStore(db) });
   aliases = aliasResolver(firestoreAliasStore(db));
   documents = createDocuments({ bucket, store: firestoreDocumentStore(db), limits: documentLimits(), config, sniffImage: sniffImageType });
+  content = createContent({ bucket, store: firestoreContentStore(db), aliases, documents, isCode, HttpError });
 }
 
 const handler = createApp({
   config,
   bucket,
   documents,
+  content,
   verifyIdToken: (token) => auth.verifyIdToken(token),
   services,
   aliases,

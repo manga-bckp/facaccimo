@@ -39,7 +39,7 @@
       <select v-if="uploadMode === 'files'" class="input compact" v-model="uploadPolicy" aria-label="When an uploaded file exists">
         <option value="ask">Ask on conflicts</option><option value="skip">Skip conflicting files</option><option value="replace">Replace conflicting files</option><option value="keepBoth">Keep both</option>
       </select>
-      <span v-if="uploadMode === 'files'" class="help">Identical files already stored are reused, never uploaded twice.</span>
+      <label v-if="uploadMode === 'files'" class="checkbox help"><input type="checkbox" v-model="keepCopies"> Keep separate copies</label>
       <button class="btn-cancel" @click="newFolder">New folder</button>
       <button class="btn-cancel" :disabled="!clipboard" @click="paste">Paste{{ clipboard ? ` (${clipboard.paths.length})` : '' }}</button>
       <button class="btn-cancel" @click="downloadFolder(prefix)">Download folder</button>
@@ -106,6 +106,7 @@
           <tr><td>Size</td><td>{{ kib(previewFile.size) }}</td></tr>
           <tr><td>MD5</td><td><code>{{ previewFile.md5 }}</code></td></tr>
           <tr><td>Used by</td><td><div v-for="r in refsFor(previewFile.path)" :key="r">{{ r }}</div><span v-if="!refsFor(previewFile.path).length">not referenced by loaded series</span></td></tr>
+          <tr v-if="previewFile.link"><td>Stored once</td><td>Shared with <code>{{ previewFile.link }}</code></td></tr>
           <tr v-if="dupCount(previewFile) > 1"><td>Identical here</td><td>{{ dupCount(previewFile) }} copies in this folder</td></tr>
         </tbody></table>
         <p><button class="btn-cancel" @click="inspect(previewFile)">Details and earlier paths</button>
@@ -114,7 +115,7 @@
     </div>
 
     <footer class="status" role="status">
-      <span>{{ folders.length }} folders · {{ files.length }} files · {{ mib(folderBytes) }}</span>
+      <span>{{ folders.length }} folders · {{ files.length }} files · {{ mib(folderBytes) }}<template v-if="linkedBytes"> logical, {{ mib(folderBytes - linkedBytes) }} stored here ({{ files.filter((f) => f.link).length }} shared files)</template></span>
       <span v-if="selected.size"> · {{ selected.size }} selected<template v-if="selectedFiles.length"> ({{ mib(selectedBytes) }})</template></span>
       <span v-if="unreferenced"> · {{ unreferenced }} not used by any loaded series</span>
       <span v-if="duplicateFiles"> · {{ duplicateFiles }} files identical to another file here</span>
@@ -269,6 +270,7 @@ export default {
       previewUrl: null,
       seriesPick: null,
       uploadReport: null,
+      keepCopies: false,
       prefix: this.startPrefix || prefs.lastPrefix || ROOT,
       history: [],
       forward: [],
@@ -363,6 +365,9 @@ export default {
     },
     folderBytes() {
       return this.files.reduce((n, f) => n + (f.size || 0), 0);
+    },
+    linkedBytes() {
+      return this.files.filter((f) => f.link).reduce((n, f) => n + (f.size || 0), 0);
     },
     selectedBytes() {
       return this.selectedFiles.reduce((n, f) => n + (f.size || 0), 0);
@@ -521,6 +526,7 @@ export default {
       const refs = this.refsFor(e.path).length;
       if (refs) out.push({ t: e.folder ? 'used' : `${refs}×`, c: 'pub', title: `Used by ${this.refsFor(e.path).slice(0, 5).join(', ')}` });
       else if (!e.folder && IMAGE_RE.test(e.path)) out.push({ t: '○', c: 'unref', title: 'Not used by any loaded series' });
+      if (e.link) out.push({ t: '⇄', c: 'link', title: `Identical to ${e.link}; stored once and shared` });
       if (!e.folder && this.dupCount(e) > 1) out.push({ t: '≡', c: 'dup', title: `${this.dupCount(e)} identical files in this folder` });
       return out;
     },
@@ -985,7 +991,7 @@ export default {
       const target = this.selectedFiles[0];
       if (!file || !target) return;
       if (!(await this.$confirm({ title: 'Replace this image?', content: `${target.path} will show the new image everywhere it is published.`, positiveText: 'Replace', type: 'warning' }))) return;
-      const queue = new UploadQueue({ api: cloudApi, remote: async () => ({ md5: target.md5, generation: target.generation }), conflictPolicy: 'replace' });
+      const queue = new UploadQueue({ api: cloudApi, dedupe: false, remote: async () => ({ md5: target.md5, generation: target.generation }), conflictPolicy: 'replace' });
       queue.add([{ path: target.path, file, size: file.size }]);
       const stats = await queue.run();
       if (stats.failed) this.$message.error(queue.tasks[0].error);
@@ -1062,6 +1068,7 @@ export default {
         api: cloudApi,
         remote: (p) => index.lookup(p),
         conflictPolicy: this.uploadPolicy === 'keepBoth' ? 'ask' : this.uploadPolicy,
+        dedupe: !this.keepCopies,
         onChange: (s) => { this.progress = `Uploading ${s.done + s.skipped}/${s.total}${s.failed ? `, ${s.failed} failed` : ''}`; },
       });
       queue.add(items);
@@ -1086,8 +1093,8 @@ export default {
       const failed = queue.tasks.filter((t) => t.status === STATUS.FAILED);
       this.progress = '';
       this.uploadReport = {
-        done: queue.tasks.filter((t) => t.status === STATUS.DONE).length,
-        reused: queue.tasks.filter((t) => t.status === STATUS.SKIPPED && t.note === 'Already uploaded').length,
+        done: queue.tasks.filter((t) => t.status === STATUS.DONE && t.note !== 'Reused').length,
+        reused: queue.tasks.filter((t) => t.note === 'Reused' || (t.status === STATUS.SKIPPED && t.note === 'Already uploaded')).length,
         skipped: queue.tasks.filter((t) => t.status === STATUS.SKIPPED && t.note !== 'Already uploaded').length,
         failed: failed.map((t) => ({ path: t.path, error: t.error })),
         ignored,
@@ -1187,6 +1194,7 @@ figcaption { font-size: 11px; word-break: break-all; }
 .flag { display: inline-block; font-size: 10px; padding: 0 4px; margin-left: 3px; border-radius: 4px; }
 .flag.pub { background: rgba(46, 160, 67, .25); }
 .flag.unref { opacity: .6; }
+.flag.link { background: rgba(94, 106, 210, .3); }
 .flag.dup { background: rgba(210, 153, 34, .3); }
 .empty { padding: 16px; }
 .preview { width: 280px; min-width: 180px; max-width: 50%; resize: horizontal; direction: rtl; overflow: auto; border-left: 1px solid var(--hair); padding: 8px; }

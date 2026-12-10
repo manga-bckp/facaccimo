@@ -85,6 +85,7 @@
           </select>
           <label v-if="storageMode === 'extracted' || hasExtractChoice" class="checkbox"><input type="checkbox" v-model="keepOriginal"> Keep the original files too</label>
           <p v-if="storageMode === 'extracted' || hasExtractChoice" class="help">ZIP/CBZ are extracted in this browser. RAR, 7Z and PDF are uploaded intact and their pages written as images by your backend (PDF pages use the render settings below; full-page JPEGs are kept byte-identical).</p>
+          <label class="checkbox"><input type="checkbox" v-model="keepCopies"> Keep separate physical copies (do not reuse identical stored files)</label>
           <label class="label" for="ci-conc">Parallel uploads</label>
           <input id="ci-conc" v-model.number="concurrency" class="input narrow" type="number" min="1" max="12">
         </div>
@@ -131,13 +132,25 @@
           </table>
         </div>
         <p class="help" v-if="policy === 'skip'">Chapters that exist only as empty placeholders are filled; chapters with pages are skipped.</p>
+        <div v-if="!recovery" class="estimate">
+          <button class="btn-cancel" :disabled="estimating || keepCopies" @click="estimateDuplicates">Check for duplicates before uploading</button>
+          <span v-if="estimating" class="help" role="status">Hashing {{ estimate.hashed }}/{{ estimate.total }}…</span>
+          <table v-if="estimate.done" class="table small">
+            <tbody>
+              <tr><td>Selected files</td><td>{{ estimate.total }} ({{ gib(estimate.bytes) }})</td></tr>
+              <tr><td>New physical files</td><td>{{ estimate.fresh }} ({{ gib(estimate.freshBytes) }} to transfer)</td></tr>
+              <tr><td>Identical files already stored</td><td>{{ estimate.stored }} ({{ gib(estimate.storedBytes) }} saved)</td></tr>
+              <tr><td>Duplicates within this upload</td><td>{{ estimate.batch }} ({{ gib(estimate.batchBytes) }} saved)</td></tr>
+            </tbody>
+          </table>
+        </div>
         <p><button class="btn-primary" :disabled="!plan.series.some((s) => s.include) || (ambiguous && selectionAs === 'auto') || (selectionAs === 'chapter' && !chapterTarget)" @click="startUpload">{{ recovery ? 'Build from stored files' : 'Upload selected' }}</button>
           <button class="btn-cancel" @click="reset">Start over</button></p>
       </template>
 
       <template v-if="phase === 'uploading' || phase === 'done'">
         <p v-if="queue" role="status">
-          {{ stats.done }} uploaded · {{ stats.skipped }} already stored · {{ stats.failed }} failed · {{ stats.conflict }} conflicts
+          {{ stats.done - reusedCount }} uploaded · {{ reusedCount }} reused (identical file already stored) · {{ stats.skipped }} already stored · {{ stats.failed }} failed · {{ stats.conflict }} conflicts
           · {{ gib(stats.bytesDone) }} / {{ gib(stats.bytesTotal) }}
           <template v-if="stats.speed"> · {{ mib(stats.speed) }}/s · {{ eta(stats.eta) }} left</template>
         </p>
@@ -170,10 +183,10 @@
               {{ r.report.added.length }} added, {{ r.report.filled.length }} filled, {{ r.report.replaced.length }} replaced, {{ r.report.appended.length }} appended,
               {{ r.report.grouped.length }} as new group, {{ r.report.skipped.length }} skipped, {{ r.report.incomplete.length }} incomplete</p>
             <table class="table chapters">
-              <thead><tr><th>Ch.</th><th>Pages</th><th>Uploaded</th><th>Already stored</th><th>Failed</th><th>Missing</th><th>In JSON</th><th>Result</th></tr></thead>
+              <thead><tr><th>Ch.</th><th>Pages</th><th>Uploaded</th><th>Reused</th><th>Already stored</th><th>Failed</th><th>Missing</th><th>In JSON</th><th>Result</th></tr></thead>
               <tbody>
                 <tr v-for="row in rowCounts(r)" :key="row.series + row.label" :class="{ review: row.problem }">
-                  <td>{{ row.label }}</td><td>{{ row.expected }}</td><td>{{ row.uploaded }}</td><td>{{ row.already }}</td><td>{{ row.failed }}</td>
+                  <td>{{ row.label }}</td><td>{{ row.expected }}</td><td>{{ row.uploaded }}</td><td>{{ row.reused }}</td><td>{{ row.already }}</td><td>{{ row.failed }}</td>
                   <td>{{ row.expected - row.stored }}</td><td>{{ row.published }}</td><td>{{ row.state }}</td>
                 </tr>
               </tbody>
@@ -238,6 +251,7 @@ import { seriesFolder, placeUnderSeries, cleanPath, compareStoredFolders } from 
 import { detectCollection, detectStoredSeries, normalizePaths, selectionKind, selectionAmbiguous, parseChapterName, EXTRACTABLE_EXTENSIONS, extensionOf } from '@/collection/detect';
 import { readArchive } from '@/collection/archives';
 import { DraftSync } from '@/cloud/seriesDraft';
+import { sha256Hex } from '@/cloud/sha256';
 import { buildImportResults, parseDetails, matchExistingSeries } from '@/collection/buildSeries';
 import { planMigration, referencedRepoPaths, parseGitHubImageUrl } from '@/collection/migrate';
 import { UploadQueue, remoteIndex, STATUS } from '@/cloud/uploader';
@@ -307,6 +321,10 @@ export default {
       storedPaths: null,
       allowIncomplete: false,
       draftState: '',
+      keepCopies: false,
+      estimating: false,
+      estimate: { done: false, total: 0, hashed: 0 },
+      shaOf: markRaw(new WeakMap()),
       storedComparison: null,
       published: false,
     };
@@ -314,6 +332,9 @@ export default {
   computed: {
     hasExtractChoice() {
       return !!(this.plan && this.plan.series.some((x) => x.archives.some((a) => a.mode === 'extracted')));
+    },
+    reusedCount() {
+      return this.tick >= 0 && this.queue ? this.queue.tasks.filter((t) => t.note === 'Reused').length : 0;
     },
     detectedAs() {
       return this.lastItems ? selectionKind(this.lastItems.map((i) => ({ path: i.path }))) : 'collection';
@@ -732,6 +753,7 @@ export default {
       const queue = new UploadQueue({
         api: cloudApi,
         remote: (p) => this.index.lookup(p),
+        dedupe: !this.keepCopies,
         concurrency: Math.min(12, Math.max(1, this.concurrency)),
         conflictPolicy: 'ask',
         onChange: (stats) => {
@@ -750,6 +772,13 @@ export default {
         },
       });
       this.queue = markRaw(queue);
+      const tasks = this.uploadTasks();
+      // Hashes from the duplicate check are reused, never computed twice.
+      tasks.forEach((t) => { if (this.shaOf.has(t.file)) t.sha256 = this.shaOf.get(t.file); });
+      this.queueTasks(queue, tasks);
+    },
+    // Every file the selected plan uploads (pages, intact archives, covers).
+    uploadTasks() {
       const tasks = [];
       for (const s of this.plan.series.filter((x) => x.include)) {
         if (s.cover && !s.cover.startsWith('doc:')) tasks.push({ path: PREFIX + s.cover, file: this.files.get(s.cover), size: this.files.get(s.cover).size, label: `${s.name} cover` });
@@ -760,6 +789,9 @@ export default {
           for (const p of c.pages) tasks.push({ path: PREFIX + p, file: this.files.get(p), size: this.files.get(p).size, label: `${s.name} ch ${c.number ?? c.suggestedNumber}` });
         }
       }
+      return tasks;
+    },
+    async queueTasks(queue, tasks) {
       queue.add(tasks);
       const running = queue.run();
       await this.extractArchives(queue);
@@ -767,6 +799,55 @@ export default {
       await queue.run();
       await this.indexDocuments(this.uploadedPaths());
       this.finish();
+    },
+    // Hashes every selected file (four at a time, 4 MiB slices) and asks the
+    // content index which already exist, in batches of 500. Nothing is uploaded.
+    async estimateDuplicates() {
+      const tasks = this.uploadTasks();
+      const est = { done: false, total: tasks.length, hashed: 0, bytes: 0, fresh: 0, freshBytes: 0, stored: 0, storedBytes: 0, batch: 0, batchBytes: 0 };
+      this.estimate = est;
+      this.estimating = true;
+      try {
+        let i = 0;
+        await Promise.all(Array.from({ length: 4 }, async () => {
+          while (i < tasks.length) {
+            const t = tasks[i++];
+            if (!this.shaOf.has(t.file)) this.shaOf.set(t.file, await sha256Hex(t.file));
+            est.hashed++;
+          }
+        }));
+        const seen = new Set();
+        const firsts = [];
+        for (const t of tasks) {
+          est.bytes += t.size;
+          const key = this.shaOf.get(t.file) + ':' + t.size;
+          if (seen.has(key)) {
+            est.batch++;
+            est.batchBytes += t.size;
+          } else {
+            seen.add(key);
+            firsts.push(t);
+          }
+        }
+        for (let n = 0; n < firsts.length; n += 500) {
+          const chunk = firsts.slice(n, n + 500);
+          const { found } = await cloudApi.contentLookup(chunk.map((t) => ({ sha256: this.shaOf.get(t.file), size: t.size })));
+          for (const t of chunk) {
+            if (found[this.shaOf.get(t.file)]) {
+              est.stored++;
+              est.storedBytes += t.size;
+            } else {
+              est.fresh++;
+              est.freshBytes += t.size;
+            }
+          }
+        }
+        est.done = true;
+      } catch (e) {
+        this.$message.error('Could not check for duplicates: ' + e.message);
+      } finally {
+        this.estimating = false;
+      }
     },
     // Archives are read one at a time and their pages queued as they come out.
     async extractArchives(queue) {
@@ -798,15 +879,17 @@ export default {
       const byPath = new Map(((this.queue && this.queue.tasks) || []).map((t) => [t.path, t]));
       return result.rows.map((row) => {
         let uploaded = 0;
+        let reused = 0;
         let already = 0;
         let failed = 0;
         for (const p of row.objects) {
           const t = byPath.get(p);
-          if (t && t.status === STATUS.DONE) uploaded++;
+          if (t && t.status === STATUS.DONE && t.note === 'Reused') reused++;
+          else if (t && t.status === STATUS.DONE) uploaded++;
           else if ((t && t.status === STATUS.SKIPPED && t.note === 'Already uploaded') || (this.storedPaths && this.storedPaths.has(p)) || p.startsWith('doc:') || this.serverExtracted.has(p)) already++;
           else if (t && (t.status === STATUS.FAILED || t.status === STATUS.CONFLICT)) failed++;
         }
-        return { ...row, uploaded, already: Math.min(already, row.stored), failed, problem: row.state === 'incomplete' || (row.state !== 'skipped' && row.published !== row.expected) };
+        return { ...row, uploaded, reused, already: Math.min(already, row.stored), failed, problem: row.state === 'incomplete' || (row.state !== 'skipped' && row.published !== row.expected) };
       });
     },
     async retryIndexing() {

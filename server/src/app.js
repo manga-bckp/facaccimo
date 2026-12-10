@@ -103,7 +103,7 @@ function readHead(file, bytes) {
   });
 }
 
-function createApp({ config, bucket, verifyIdToken, services = {}, aliases = null, documents = null, log = console }) {
+function createApp({ config, bucket, verifyIdToken, services = {}, aliases = null, documents = null, content = null, log = console }) {
   const limiter = new FailureLimiter(config.authFailuresPerMinute);
   const apiMethods = 'GET, POST, PUT, DELETE, OPTIONS';
 
@@ -164,6 +164,34 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
       }
       throw e;
     }
+  }
+
+  async function liveMeta(path) {
+    try {
+      const [meta] = await bucket.file(path).getMetadata();
+      return meta;
+    } catch (e) {
+      if (isCode(e, 404)) return null;
+      throw e;
+    }
+  }
+
+  // Linked files in a folder listing: shown where they were placed, flagged
+  // with the stored object they serve. Size and checksums come from the link.
+  async function linkedEntries(prefix, recursive) {
+    if (!aliases || !aliases.store.linksUnder) return { files: [], folders: [] };
+    const links = await aliases.store.linksUnder(prefix);
+    const files = [];
+    const folders = new Set();
+    for (const l of links) {
+      const rest = l.from.slice(prefix.length);
+      if (!recursive && rest.includes('/')) {
+        folders.add(prefix + rest.split('/')[0] + '/');
+        continue;
+      }
+      files.push({ path: l.from, size: Number(l.size) || 0, md5: l.md5 || '', contentType: l.contentType || '', generation: '', updated: l.updatedAt || '', link: l.target });
+    }
+    return { files, folders: [...folders] };
   }
 
   async function signedUrlFor(path, expires) {
@@ -334,6 +362,19 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
     } catch (e) {
       if (!isCode(e, 404)) throw e;
     }
+    const srcLink = !srcMeta && aliases ? await aliases.store.entry(from) : null;
+    if (srcLink && srcLink.kind === 'link' && srcLink.target !== to) {
+      // A linked file has no bytes of its own: copying or moving it links the
+      // destination to the same stored object. A moved link keeps its old path
+      // linked too, so published URLs for it keep working.
+      if (await liveMeta(to)) throw new HttpError(409, 'Destination already exists', { conflict: true });
+      await checkReserved(to, { reclaim: body.reclaim === true });
+      const { from: _f, target, updatedAt: _u, ...info } = srcLink;
+      await aliases.store.recordLink({ from: to, target, info });
+      aliases.invalidate([to]);
+      const [meta] = await bucket.file(target).getMetadata();
+      return { from, to, linked: target, file: { ...publicFile({ name: to, metadata: meta }), link: target } };
+    }
     if (!srcMeta) {
       // Source already gone: a finished earlier attempt of this same move.
       if (move && aliases && (await aliases.store.get(from)) === to) {
@@ -378,6 +419,33 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
     return { from, to, file: publicFile({ name: to, metadata: destMeta }) };
   }
 
+  function contentRoutes() {
+    const items = (v, max) => (Array.isArray(v) ? v.slice(0, max) : []);
+    return [
+      ['POST', '/api/content/lookup', async ({ body }) => content.lookup(items((await body()).items, 500))],
+      ['POST', '/api/content/record', async ({ body }) => content.record(items((await body()).items, 200).map((i) => ({ ...i, path: imagePath(i.path) })))],
+      ['POST', '/api/content/link', async ({ body }) => {
+        const b = await body();
+        return content.link({ to: imagePath(b.to), sha256: b.sha256, md5: b.md5, size: b.size });
+      }],
+      ['POST', '/api/content/scan', async ({ body }) => {
+        const b = await body();
+        const prefix = objectPath(b.prefix || config.imagePrefix);
+        if (!prefix.endsWith('/')) throw new HttpError(400, 'Prefix must end with /');
+        return content.scan({ prefix, pageToken: b.pageToken || null });
+      }],
+      ['GET', '/api/content/duplicates', async ({ url }) => {
+        const after = url.searchParams.get('after') || null;
+        if (after && !/^[a-f0-9]{64}$/.test(after)) throw new HttpError(400, 'Invalid cursor');
+        return content.duplicates({ after, limit: url.searchParams.get('limit') });
+      }],
+      ['POST', '/api/content/consolidate', async ({ body }) => {
+        const b = await body();
+        return content.consolidate({ sha256: String(b.sha256 || ''), keep: imagePath(b.keep), remove: items(b.remove, 100).map(imagePath), dryRun: b.dryRun !== false });
+      }],
+    ];
+  }
+
   const storageRoutes = [
     ['GET', '/api/me', async ({ claims }) => ({
       uid: claims.uid,
@@ -402,10 +470,15 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
         maxResults,
         pageToken,
       });
+      // Links are added to the first page only, so paging never repeats them.
+      const linked = pageToken ? { files: [], folders: [] } : await linkedEntries(prefix, recursive);
+      const stored = files.filter((f) => !f.name.endsWith('/') && !f.name.endsWith('/' + FOLDER_MARKER)).map(publicFile);
+      const storedNames = new Set(stored.map((f) => f.path));
+      const prefixes = (raw && raw.prefixes) || [];
       return {
         prefix,
-        folders: (raw && raw.prefixes) || [],
-        files: files.filter((f) => !f.name.endsWith('/') && !f.name.endsWith('/' + FOLDER_MARKER)).map(publicFile),
+        folders: [...new Set([...prefixes, ...linked.folders])],
+        files: [...stored, ...linked.files.filter((f) => !storedNames.has(f.path))],
         markers: files.filter((f) => f.name.endsWith('/' + FOLDER_MARKER)).map((f) => f.name),
         nextPageToken: (next && next.pageToken) || null,
       };
@@ -566,10 +639,18 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
         throw new HttpError(409, 'Published page URLs use this document (' + docs.map((d) => d.id).join(', ') + ')', { aliased: docs.length });
       }
       const generation = url.searchParams.get('generation');
+      // A linked file has no bytes of its own: deleting it removes the link only.
+      const link = aliases && !generation ? await aliases.store.entry(path) : null;
+      if (link && link.kind === 'link' && !(await liveMeta(path))) {
+        await aliases.store.remove([path]);
+        aliases.invalidate([path]);
+        return { deleted: path, link: true };
+      }
       await bucket.file(path).delete(generation ? { ifGenerationMatch: generation } : {});
       if (docs.length) await documents.markDeleted(path);
       return { deleted: path };
     }],
+    ...(content ? contentRoutes() : []),
   ];
 
   const docError = (e) => {
@@ -590,7 +671,10 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
       const b = await body();
       const path = imagePath(b.path);
       if (!documentTypeForName(path)) throw new HttpError(415, 'Not an archive or PDF');
-      return documents.index(path, { render: b.render, uploadedBy: claims.uid });
+      // A linked archive reuses the stored identical document and its index.
+      const link = aliases && !(await liveMeta(path)) ? await aliases.store.entry(path) : null;
+      const source = link && link.kind === 'link' ? link.target : path;
+      return documents.index(source, { render: b.render, uploadedBy: claims.uid });
     })],
     ['GET', '/api/documents/sync', withDocs(async ({ url }) => documents.sync(objectPath(url.searchParams.get('prefix') || config.imagePrefix)))],
     ['GET', '/api/documents', withDocs(async ({ url }) => {
@@ -727,4 +811,4 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
   };
 }
 
-module.exports = { createApp, HttpError };
+module.exports = { createApp, HttpError, isCode };

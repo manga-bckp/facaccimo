@@ -1,4 +1,5 @@
 import SparkMD5 from 'spark-md5';
+import { sha256Hex } from './sha256';
 
 const MiB = 1024 * 1024;
 
@@ -60,6 +61,31 @@ function nextOffset(range) {
   return m ? Number(m[1]) + 1 : 0;
 }
 
+// Groups calls made within `wait` ms (or `max` of them) into one request.
+// run(items) -> results in the same order.
+export function batcher(run, { max = 200, wait = 25 } = {}) {
+  let pending = [];
+  let timer = null;
+  const flush = async () => {
+    clearTimeout(timer);
+    timer = null;
+    const batch = pending;
+    pending = [];
+    if (!batch.length) return;
+    try {
+      const out = await run(batch.map((b) => b.item));
+      batch.forEach((b, i) => b.resolve(out[i]));
+    } catch (e) {
+      batch.forEach((b) => b.reject(e));
+    }
+  };
+  return (item) => new Promise((resolve, reject) => {
+    pending.push({ item, resolve, reject });
+    if (pending.length >= max) flush();
+    else if (!timer) timer = setTimeout(flush, wait);
+  });
+}
+
 /**
  * Uploads files directly from the browser to Cloud Storage through resumable
  * sessions the backend authorizes. Each task: { path, file, size }.
@@ -73,6 +99,10 @@ export class UploadQueue {
     remote,
     put = xhrPut,
     hash = md5Base64,
+    sha = sha256Hex,
+    // Exact-duplicate reuse through the backend's content index. Off: every
+    // file gets its own physical copy.
+    dedupe = true,
     concurrency = 4,
     chunkSize = 16 * MiB,
     maxRetries = 5,
@@ -81,7 +111,14 @@ export class UploadQueue {
     now = () => Date.now(),
     onChange = () => {},
   }) {
-    Object.assign(this, { api, remote, put, hash, chunkSize, maxRetries, conflictPolicy, sleep, now, onChange });
+    Object.assign(this, { api, remote, put, hash, sha, chunkSize, maxRetries, conflictPolicy, sleep, now, onChange });
+    this.dedupe = dedupe && !!api && typeof api.contentLookup === 'function';
+    this.firstByContent = new Map();
+    this.lookup = batcher(async (items) => {
+      const { found } = await this.api.contentLookup(items.map(({ sha256, size, md5 }) => ({ sha256, size, md5 })));
+      return items.map((i) => found[i.sha256] || null);
+    }, { max: 500 });
+    this.recordBatch = batcher(async (items) => (await this.api.contentRecord(items)).results, { max: 200 });
     this.concurrency = concurrency;
     this.tasks = [];
     this.paused = false;
@@ -195,6 +232,7 @@ export class UploadQueue {
         if (existing.md5 && existing.md5 === task.md5) {
           task.status = STATUS.SKIPPED;
           task.note = 'Already uploaded';
+          if (this.dedupe) await this.remember(task).catch(() => {});
           return this.changed();
         }
         if (!task.forceReplace && this.conflictPolicy !== 'replace') {
@@ -204,6 +242,7 @@ export class UploadQueue {
         }
         replaceGeneration = existing.generation;
       }
+      if (!existing && this.dedupe && (await this.reuse(task))) return this.changed();
       for (;;) {
         try {
           await this.upload(task, replaceGeneration, signal);
@@ -227,11 +266,70 @@ export class UploadQueue {
       task.generation = verified.generation;
       task.status = STATUS.DONE;
       task.session = null;
+      // Recorded before identical files in this batch try to link to it.
+      if (this.dedupe) await this.remember(task).catch(() => {});
     } catch (e) {
       task.status = signal.aborted ? STATUS.CANCELLED : STATUS.FAILED;
       task.error = e.message || String(e);
+    } finally {
+      if (task.settle) task.settle();
     }
     this.changed();
+  }
+
+  async contentOf(task) {
+    task.sha256 = task.sha256 || (await this.sha(task.file));
+    return { sha256: task.sha256, md5: task.md5, size: task.size };
+  }
+
+  async remember(task) {
+    const c = await this.contentOf(task);
+    return this.recordBatch({ path: task.path, ...c });
+  }
+
+  // Reuses identical stored content instead of uploading: the same file
+  // earlier in this batch, or any verified object in the bucket. The path is
+  // then served by a link to that object. Returns true when reused.
+  async reuse(task) {
+    let c;
+    try {
+      c = await this.contentOf(task);
+    } catch (e) {
+      return false;
+    }
+    const key = `${c.sha256}:${c.size}`;
+    const first = this.firstByContent.get(key);
+    if (first && first !== task) {
+      await first.settled;
+      if (first.status !== STATUS.DONE) return false;
+    } else if (!first) {
+      this.firstByContent.set(key, task);
+      task.settled = new Promise((r) => { task.settle = r; });
+    }
+    let found;
+    try {
+      found = await this.lookup(c);
+    } catch (e) {
+      // An older backend or one without Firestore: upload normally from now on.
+      this.dedupe = false;
+      return false;
+    }
+    if (!found || found.path === task.path) return false;
+    try {
+      const r = await this.api.contentLink({ to: task.path, ...c });
+      task.status = STATUS.DONE;
+      task.note = r.status === 'same' ? 'Already uploaded' : 'Reused';
+      task.reusedFrom = r.target;
+      task.sent = 0;
+      return true;
+    } catch (e) {
+      if (e.status === 409) {
+        task.status = STATUS.CONFLICT;
+        task.note = 'A different file already exists at this path';
+        return true;
+      }
+      return false;
+    }
   }
 
   async upload(task, replaceGeneration, signal) {
@@ -240,6 +338,7 @@ export class UploadQueue {
         const res = await this.api.startUpload({
           path: task.path,
           size: task.size,
+          ...(task.sha256 ? { sha256: task.sha256 } : {}),
           ...(replaceGeneration ? { replaceGeneration } : {}),
         });
         // A session URL authorizes writing this object: it stays in memory only.

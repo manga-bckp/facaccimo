@@ -45,7 +45,7 @@
         <ul class="list"><li v-for="m in result.missing.slice(0, 200)" :key="m.path"><code>{{ m.path }}</code> — {{ m.usedBy.slice(0, 3).join(', ') }}</li></ul>
 
         <h4>Duplicates ({{ result.duplicates.length }} sets, {{ mib(result.duplicateBytes) }} extra)</h4>
-        <p class="help">Identical bytes at different paths. Kept as-is so every folder stays intact; remove copies manually only if no series uses them.</p>
+        <p class="help">Identical bytes at different paths, found by MD5 in this scan. Use <b>Duplicate files</b> below to index them by SHA-256 and consolidate them safely.</p>
         <ul class="list"><li v-for="d in result.duplicates.slice(0, 100)" :key="d.md5">{{ d.paths.join(' = ') }} ({{ d.referenced }} referenced)</li></ul>
 
         <h4>Unreferenced images ({{ result.orphans.length }}, {{ gib(result.orphanBytes) }})</h4>
@@ -74,6 +74,8 @@
         <p class="help">Unfinished resumable uploads are not listed as objects; Cloud Storage expires them after a week.</p>
       </template>
 
+      <DuplicatesPanel :series="series" @open-series="$emit('open-series', $event)"/>
+
       <h4>Archives and PDFs in storage</h4>
       <p class="help">Compares stored archives and PDFs with their indexes using listing data only. Runs only when you ask.</p>
       <button class="btn-cancel" :disabled="syncing" @click="syncDocuments">{{ syncing ? 'Checking…' : 'Check documents' }}</button>
@@ -91,6 +93,7 @@
 
 <script>
 import { markRaw } from 'vue';
+import DuplicatesPanel from '@/components/DuplicatesPanel';
 import { cloudApi, backendUrl } from '@/cloud/api';
 import { analyse, collectReferences, estimateCost, referenceCoverage } from '@/collection/maintenance';
 import { listOperations } from '@/cloud/operations';
@@ -99,7 +102,8 @@ import { account, updateSettings, drafts as draftStore } from '@/cloud/settings'
 export default {
   name: 'MaintenancePage',
   props: { series: { type: Array, default: () => [] }, repoName: { type: String, default: '' } },
-  emits: ['close'],
+  components: { DuplicatesPanel },
+  emits: ['close', 'open-series'],
   data() {
     const prefs = (account.settings && account.settings.costs) || {};
     return {
@@ -166,7 +170,10 @@ export default {
           this.listed = objects.length;
           pageToken = page.nextPageToken;
         } while (pageToken);
-        this.objects = markRaw(objects);
+        // Linked files share another object's bytes: they are not physical
+        // objects, and the objects they point at are in use.
+        this.links = markRaw(objects.filter((o) => o.link));
+        this.objects = markRaw(objects.filter((o) => !o.link));
         await this.loadSources();
         this.analyse();
         this.lastScan = { at: new Date().toLocaleString(), files: objects.length, bytes: this.result.totals.bytes };
@@ -209,7 +216,12 @@ export default {
     analyse() {
       if (!this.objects || !this.context) return;
       const refs = collectReferences(this.series.map((s) => ({ name: s.name, json: s.data || {} })), backendUrl);
-      const { protect, incomplete } = referenceCoverage(refs, { ...this.context, gatewayBase: backendUrl });
+      const linkTargets = Object.fromEntries((this.links || []).map((l) => [l.path, l.link]));
+      const { protect, incomplete } = referenceCoverage(refs, { ...this.context, aliasTargets: { ...this.context.aliasTargets, ...linkTargets }, gatewayBase: backendUrl });
+      for (const l of this.links || []) {
+        if (!protect.has(l.link)) protect.set(l.link, []);
+        protect.get(l.link).push(`shared with ${l.path}`);
+      }
       this.result = markRaw(analyse(this.objects, refs, { coverageComplete: this.coverage, protect, incomplete: [...this.context.failures, ...incomplete] }));
     },
     pick(path) {

@@ -73,5 +73,11 @@ export const cloudApi = {
   originalDocument: (id) => cloudRequest(`/api/documents/${encodeURIComponent(id)}/original`),
   syncDocuments: (prefix) => cloudRequest('/api/documents/sync', { query: { prefix } }),
   documentStats: () => cloudRequest('/api/documents/stats'),
+  contentLookup: (items) => cloudRequest('/api/content/lookup', { method: 'POST', body: { items } }),
+  contentRecord: (items) => cloudRequest('/api/content/record', { method: 'POST', body: { items } }),
+  contentLink: (link) => cloudRequest('/api/content/link', { method: 'POST', body: link }),
+  contentScan: (prefix, pageToken) => cloudRequest('/api/content/scan', { method: 'POST', body: { prefix, pageToken } }),
+  contentDuplicates: (after) => cloudRequest('/api/content/duplicates', { query: { after: after || undefined } }),
+  contentConsolidate: (req) => cloudRequest('/api/content/consolidate', { method: 'POST', body: req }),
   search: (prefix, q, pageToken, opts = {}) => cloudRequest('/api/search', { query: { prefix, q, pageToken }, signal: opts.signal }),
 };

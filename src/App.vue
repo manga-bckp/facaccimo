@@ -50,7 +50,7 @@
                     @close="closeStorage" @assign="assignFromStorage" @open-series="goToSeries"/>
     <RecoveryPage v-if="page === RECOVERY_PAGE" @close="page = SERIES_MANAGER_PAGE" @open-series="goToSeries"
                   @resume-import="resumeImport" @resume-migration="resumeImport"/>
-    <MaintenancePage v-if="page === MAINTENANCE_PAGE" :series="series" :repo-name="repoName" @close="page = SERIES_MANAGER_PAGE"/>
+    <MaintenancePage v-if="page === MAINTENANCE_PAGE" :series="series" :repo-name="repoName" @close="page = SERIES_MANAGER_PAGE" @open-series="goToSeries"/>
     <ChapterEditor v-if="page === CHAPTER_EDITOR_PAGE" :chapterKey="chapterKey" :chapter="chapter"
                    :series-folder="seriesFolder" :working="restoredWorking" @working="onChapterWorking" @open-storage="openStorage($event, fileName)"
                    @discard="discardChapter" @save="saveChapter" @loading="displayLoader"
