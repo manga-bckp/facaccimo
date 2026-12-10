@@ -266,8 +266,15 @@ test('management API', async (t) => {
   });
 });
 
-test('healthz', async (t) => {
+test('health endpoint answers on /health (Cloud Run reserves /healthz) and stays uncached', async (t) => {
   const { server, req } = await start();
   t.after(() => server.close());
+  process.env.K_REVISION = 'facaccimo-backend-00042-abc';
+  t.after(() => { delete process.env.K_REVISION; });
+  const r = await req('/health');
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(r.headers.get('cache-control'), 'no-store');
+  assert.deepStrictEqual(await r.json(), { ok: true, revision: 'facaccimo-backend-00042-abc' });
   assert.strictEqual((await req('/healthz')).status, 200);
+  assert.strictEqual((await req('/health', { method: 'POST' })).status, 405);
 });

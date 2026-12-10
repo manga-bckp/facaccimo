@@ -692,7 +692,11 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
       return send(res, 400, { error: 'Bad request' });
     }
     try {
-      if (url.pathname === '/healthz') return send(res, 200, { ok: true });
+      // Cloud Run's front end reserves /healthz; /health reaches the container.
+      if (url.pathname === '/health' || url.pathname === '/healthz') {
+        if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'Method not allowed' });
+        return send(res, 200, { ok: true, revision: process.env.K_REVISION || null });
+      }
       if (url.pathname === '/img-sign') return await signBatch(req, res);
       if (url.pathname.startsWith('/img/')) return await gateway(req, res, url.pathname.slice(5));
       if (url.pathname.startsWith('/doc/')) return await documentGateway(req, res, url.pathname.slice(5));
