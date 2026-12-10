@@ -1,5 +1,6 @@
 # Changelog
 
+12.09.2026 — Replace the dark favicon with an accent-coloured open-book SVG icon and matching 16/32/48 px ICO so the tab icon is visible on dark browser themes (public/favicon.svg, public/favicon.ico, public/index.html)
 12.09.2026 — Route metadata and import requests through an owner-only backend relay in cloud mode, so the hosted app no longer needs the local CORS proxy (server/src/relay.js, server/src/app.js, server/src/index.js, server/test/relay.test.js, src/CorsProxy.js, tests/unit/cloud/corsProxyCloud.spec.js, README.md)
 12.09.2026 — Return the GitHub noreply address when the stored token cannot read e-mail addresses instead of failing with 404 (server/src/github.js, server/test/services.test.js)
 12.09.2026 — Run CLI tests after backend dependencies are installed and scope Firebase build variables to the build steps (.github/workflows/deploy.yml, .github/workflows/ci.yml)
