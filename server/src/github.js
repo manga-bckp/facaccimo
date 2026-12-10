@@ -132,9 +132,16 @@ function createGitHub({ store, fetchImpl = fetch, now = () => Date.now() }) {
       return { fullName: r.full_name, defaultBranch: r.default_branch, private: r.private };
     }],
     ['GET', '/api/github/email', async () => {
-      const emails = await api('GET', '/user/emails');
-      const primary = emails.find((e) => e.primary && e.verified) || emails.find((e) => e.verified);
-      return { email: primary ? primary.email : null };
+      try {
+        const emails = await api('GET', '/user/emails');
+        const primary = emails.find((e) => e.primary && e.verified) || emails.find((e) => e.verified);
+        if (primary) return { email: primary.email };
+      } catch (e) {
+        // Tokens without the "Email addresses" permission get 404 here.
+        if (!(e instanceof GitHubError) || e.status !== 404) throw e;
+      }
+      const user = await api('GET', '/user');
+      return { email: user && user.id && user.login ? `${user.id}+${user.login}@users.noreply.github.com` : null };
     }],
     ['GET', '/api/github/branches', async ({ url }) => {
       const { owner, repo } = parseRepo(url.searchParams.get('repo'));

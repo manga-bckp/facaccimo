@@ -57,7 +57,7 @@ function githubFetch(log) {
       body: Readable.toWeb(Readable.from([Buffer.from(JSON.stringify(body))])),
     });
     if (!valid) return json(401, { message: 'Bad credentials' });
-    if (url.endsWith('/user')) return json(200, { login: 'kana-shii' }, { 'x-oauth-scopes': 'repo' });
+    if (url.endsWith('/user')) return json(200, { login: 'kana-shii', id: 12345 }, { 'x-oauth-scopes': 'repo' });
     if (url.startsWith('https://api.github.com/repos/kana-shii/local-manga')) {
       return json(200, { permissions: { pull: true, push: true } });
     }
@@ -147,6 +147,13 @@ test('GitHub credential management', async (t) => {
     const status = await (await req('/api/github/status')).text();
     assert.ok(!status.includes(PAT));
     assert.strictEqual(JSON.parse(status).valid, true);
+  });
+
+  await t.test('commit e-mail falls back to the noreply address when the token cannot read e-mails', async () => {
+    // The fake answers /user/emails with 404, as GitHub does without the "Email addresses" permission.
+    const r = await req('/api/github/email');
+    assert.strictEqual(r.status, 200);
+    assert.deepStrictEqual(await r.json(), { email: '12345+kana-shii@users.noreply.github.com' });
   });
 
   await t.test('an invalid replacement keeps the working token', async () => {
