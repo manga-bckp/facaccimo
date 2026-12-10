@@ -163,6 +163,17 @@ npm ci && npm run build
 npx firebase-tools deploy --only hosting --project facaccimo-and-imgs
 ```
 
+The Content-Security-Policy in `index.html` is generated at build time by `csp.config.js`
+from the `VUE_APP_FIREBASE_*` and `VUE_APP_BACKEND_URL` values. Cloud builds allow only
+what Google sign-in, the backend and Cloud Storage need: `https://apis.google.com` (script),
+the Firebase auth domain (frame), `identitytoolkit`/`securetoken.googleapis.com`, the backend
+and `storage.googleapis.com` (connect, plus images with `blob:` previews). Do not edit the
+built `index.html` by hand; a rebuild replaces it. Check after building:
+
+```bash
+grep -o 'Content-Security-Policy" content="[^"]*' dist/index.html
+```
+
 ## Rotating the image key
 
 The gateway accepts both `IMAGE_ACCESS_KEY` and `IMAGE_ACCESS_KEY_PREVIOUS`, so clients can switch over without downtime:

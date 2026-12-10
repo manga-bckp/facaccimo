@@ -1,4 +1,5 @@
 const webpack = require('webpack');
+const { buildCsp } = require('./csp.config');
 const FAST = process.env.FAST === '1' && process.env.NODE_ENV !== 'production';
 
 module.exports = {
@@ -6,6 +7,12 @@ module.exports = {
   outputDir: 'dist',
   productionSourceMap: false,
   lintOnSave: true,
+  chainWebpack: (config) => {
+    config.plugin('html').tap((args) => {
+      args[0].csp = buildCsp(process.env);
+      return args;
+    });
+  },
   configureWebpack: {
     resolve: {
       fallback: {
