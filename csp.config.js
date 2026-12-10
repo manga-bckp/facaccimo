@@ -2,7 +2,7 @@
 // the app is built with. Cloud origins are only allowed when cloud mode is configured.
 
 const LOCAL_PROXY = 'http://localhost:3000';
-const IMAGE_SOURCES = ['https://raw.githubusercontent.com', 'https://*.mangadex.org', 'https://i.imgur.com', 'https://i.redd.it', 'https://preview.redd.it', 'https://lh3.googleusercontent.com', 'https://cubari.moe'];
+const IMAGE_SOURCES = ['https://raw.githubusercontent.com', 'https://*.mangadex.org', 'https://i.imgur.com', 'https://i.redd.it', 'https://preview.redd.it', 'https://lh3.googleusercontent.com', 'https://cubari.moe', 'https://images.mangabaka.dev', 'https://cdn.mangabaka.dev'];
 const LOCAL_CONNECT = ['https://api.github.com', 'https://raw.githubusercontent.com', 'https://*.mangadex.org', 'https://discord.com'];
 // Signed read URLs and resumable upload sessions (path-style URLs).
 const STORAGE = 'https://storage.googleapis.com';

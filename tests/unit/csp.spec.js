@@ -40,6 +40,12 @@ describe('production Content-Security-Policy', () => {
     expect(d['object-src']).toEqual(["'none'"]);
   });
 
+  it('allows MangaBaka cover previews in every build', () => {
+    for (const env of [CLOUD, { VUE_APP_LOCAL_MODE: '1' }]) {
+      expect(directives(buildCsp(env))['img-src']).toEqual(expect.arrayContaining(['https://images.mangabaka.dev', 'https://cdn.mangabaka.dev']));
+    }
+  });
+
   it('adds no Google or cloud origins to local builds', () => {
     const local = buildCsp({ VUE_APP_LOCAL_MODE: '1' });
     expect(local).not.toMatch(/googleapis|apis\.google|firebaseapp|run\.app/);
