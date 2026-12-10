@@ -10,8 +10,8 @@ const GW = 'https://facaccimo-backend-x.a.run.app';
 const KEY = 'secret-reader-key-0123456789';
 const ID = 'AbCdEfGhIjKlMnOp';
 
-function load({ status = 200, signed = false } = {}) {
-  const store = { gatewayUrl: GW, accessKey: KEY };
+function load({ status = 200, signed = false, size = 0, cacheMb } = {}) {
+  const store = { gatewayUrl: GW, accessKey: KEY, ...(cacheMb ? { cacheMb } : {}) };
   const requests = [];
   global.GM_getValue = (k, d) => (k in store ? store[k] : d);
   global.GM_setValue = (k, v) => { store[k] = v; };
@@ -23,13 +23,13 @@ function load({ status = 200, signed = false } = {}) {
       if (opts.url.endsWith('/img-sign')) {
         if (!signed) return opts.onload({ status: 501, responseText: '{}', finalUrl: opts.url });
       }
-      opts.onload({ status, response: new Blob(['img'], { type: 'image/jpeg' }), responseHeaders: 'content-type: image/jpeg\r\n', finalUrl: opts.url });
+      opts.onload({ status, response: size ? { size, type: 'image/jpeg' } : new Blob(['img'], { type: 'image/jpeg' }), responseHeaders: 'content-type: image/jpeg\r\n', finalUrl: opts.url });
     }, 0);
   };
   global.unsafeWindow = window;
   let n = 0;
   URL.createObjectURL = () => `blob:test/${++n}`;
-  URL.revokeObjectURL = () => {};
+  URL.revokeObjectURL = (u) => { revoked.push(u); };
   window.Response = class {
     constructor(body, init) { this.body = body; this.status = init.status; this.ok = init.status === 200; this.headers = init.headers; }
     async blob() { return this.body; }
@@ -40,6 +40,7 @@ function load({ status = 200, signed = false } = {}) {
   return { requests, store };
 }
 
+const revoked = [];
 const tick = () => new Promise((r) => setTimeout(r, 30));
 
 describe('Cubari userscript', () => {
@@ -85,5 +86,27 @@ describe('Cubari userscript', () => {
     await tick();
     expect(img.src).toBe(`https://evil.example/doc/${ID}/1`);
     expect(requests.length).toBe(0);
+  });
+
+  it('bounds the cache by bytes and never revokes a page that is still displayed', async () => {
+    revoked.length = 0;
+    document.body.innerHTML = '';
+    load({ size: 10 * 1048576, cacheMb: 32 }); // 10 MiB pages, 32 MiB budget
+    const shown = document.createElement('img');
+    document.body.appendChild(shown);
+    shown.src = `${GW}/doc/${ID}/1`;
+    await tick();
+    const shownUrl = shown.src;
+    for (let n = 2; n <= 8; n++) {
+      const img = new Image();
+      img.src = `${GW}/doc/${ID}/${n}`;
+      await tick();
+    }
+    expect(revoked).not.toContain(shownUrl);
+    expect(revoked.length).toBeGreaterThanOrEqual(4); // at most ~3 pages kept besides the shown one
+    window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }));
+    expect(revoked).not.toContain(shownUrl);
+    window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: false }));
+    expect(revoked).toContain(shownUrl);
   });
 });

@@ -1,5 +1,6 @@
 # Changelog
 
+12.09.2026 — Bound the userscript page cache by bytes, never release pages still shown in the reader and keep back/forward-cached pages intact (integrations/cubari-userscript/, tests/unit/integrations/userscriptDocuments.spec.js)
 12.09.2026 — Make Discord duplicate prevention durable in Firestore across instances and restarts, keep ambiguous deliveries from being re-sent, add chapter-removed and bulk-publish preferences, clamp oversized embeds and report undelivered notifications (server/src/deliveries.js, server/src/discord.js, server/src/index.js, server/test/services.test.js, src/cloud/discordEvents.js, src/DiscordWebhook.js, src/App.vue, tests/unit/)
 12.09.2026 — Fix RAR/CBR extraction for archives with links, reject damaged entries by size and CRC, verify every page at indexing, share one decompression pass between concurrent reads, and test against real RAR4/RAR5 archives (server/src/documents/archives.js, server/src/documents/service.js, server/test/documents.test.js, server/test/fixtures/rar/)
 12.09.2026 — Add document-hosting rollout order, extend the acceptance test to 40 items and update the requirement audit (docs/INFRASTRUCTURE.md, docs/ACCEPTANCE.md, docs/PROGRESS.md)

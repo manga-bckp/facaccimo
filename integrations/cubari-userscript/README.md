@@ -47,3 +47,11 @@ The script loads them like private images: through Tampermonkey, with the key in
 header, never in the URL. At most 4 gateway downloads run at once; a busy gateway (503) is retried with
 backoff. Chapter downloads on Cubari work too: gateway URLs are always answered by the script (errors become
 HTTP error responses), so Cubari never falls back to sending your private URLs to its public image proxy.
+
+## Memory use (1.2.0)
+
+Downloaded pages are kept as object URLs within a byte budget (192 MiB by default, at most 200 pages),
+least recently used first. A page still shown anywhere in the reader (single, double or webtoon mode,
+or Cubari's preload strip) is never released. Leaving the page releases everything, except when the
+browser keeps it in its back/forward cache. To change the budget, set the Tampermonkey storage value
+`cacheMb` (32–1024) in the script's Storage tab.
