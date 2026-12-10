@@ -90,6 +90,8 @@ function createDocuments({ bucket, store, limits, config, log = console, sniffIm
   const records = new Map();
   const inflight = new Map();
   const gate = new Gate(limits.concurrency, limits.queueLimit);
+  const heavy = new Gate(limits.heavyConcurrency || 1, limits.queueLimit);
+  const gateFor = (format) => (format === 'zip' ? gate : heavy);
   const engine = pdf || new PdfEngine(limits);
   const cachePrefix = config.pageCachePrefix || 'facaccimo-cache/';
   const stats = { hits: 0, misses: 0, persistentHits: 0, rangeBytes: 0, fullDownloads: 0, generated: 0 };
@@ -243,7 +245,7 @@ function createDocuments({ bucket, store, limits, config, log = console, sniffIm
       const base = { id, path, name: path.split('/').pop(), size: Number(meta.size), md5: meta.md5Hash || null, generation: String(meta.generation), render: normalizeRender(render), createdAt: existing ? existing.createdAt : new Date().toISOString(), updatedAt: new Date().toISOString(), uploadedBy: uploadedBy || null, history: [...((existing && existing.history) || []), { at: new Date().toISOString(), event: existing ? 'reindexed' : 'indexed', generation: String(meta.generation) }].slice(-20) };
       await store.put({ ...base, format: existing ? existing.format : null, status: 'indexing', pageCount: existing ? existing.pageCount : 0 });
       try {
-        const a = await gate.run(() => analyze(path, meta, render));
+        const a = await gateFor(/\.(zip|cbz)$/i.test(path) ? 'zip' : 'other').run(() => analyze(path, meta, render));
         if (!a.pages.length) throw new DocumentError('The document has no readable pages');
         if (existing && existing.pageCount && !confirmChanges) {
           const changes = pageChanges((await store.getManifest(id)).slice(0, existing.pageCount), a.pages);
@@ -311,7 +313,7 @@ function createDocuments({ bucket, store, limits, config, log = console, sniffIm
           /* not cached */
         }
       }
-      const out = await gate.run(() => produce(rec, n, render));
+      const out = await gateFor(rec.format).run(() => produce(rec, n, render));
       const contentType = sniffImage(out.bytes.subarray(0, 16));
       if (!contentType) throw new DocumentError('The page is not a supported image', 422);
       const value = { bytes: out.bytes, contentType };

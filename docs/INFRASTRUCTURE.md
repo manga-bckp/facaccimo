@@ -208,7 +208,7 @@ been run yet.
 2. Back up Firestore settings: `gcloud firestore export gs://kanashii-images/facaccimo-backup/$(date +%F)` (optional; costs storage).
 3. Check the bucket stays private: `gcloud storage buckets describe gs://kanashii-images --format='value(iam_configuration.public_access_prevention)'` → `enforced`.
 4. Redeploy the backend with document-friendly sizing:
-   `gcloud run deploy facaccimo-backend --source server --region us-east1 --memory 1Gi --concurrency 10 --min-instances 0 --max-instances 3`
+   `gcloud run deploy facaccimo-backend --source server --region us-east1 --memory 2Gi --concurrency 10 --min-instances 0 --max-instances 3`
 5. Leave `PERSISTENT_PAGE_CACHE` unset at first (memory cache only; no extra storage cost).
 6. `curl -s https://<backend>/healthz` → 200.
 7. `curl -s -o /dev/null -w '%{http_code}' https://<backend>/doc/AAAAAAAAAAAAAAAA/1` → 401 (no key).
@@ -221,7 +221,7 @@ been run yet.
 14. Configure Discord in Settings and press Test.
 15. Run the 40-item `docs/ACCEPTANCE.md`.
 16. Check logs for errors: `gcloud run services logs read facaccimo-backend --region us-east1 --limit 50`.
-17. Check memory peaks in Cloud Run metrics; raise to 2Gi only if large PDFs/RAR need it.
+17. Check memory peaks in Cloud Run metrics; with only ZIP/CBZ and images, 1Gi is enough.
 18. Check the budget alert for R$60 is still active.
 19. Only then use the CLI for more series (`--mode native`), a few at a time.
 20. Do not run the full collection migration until the small test has been reviewed.

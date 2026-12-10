@@ -18,7 +18,8 @@ function documentLimits(env = process.env) {
   return {
     maxDocumentBytes: int(env.MAX_DOCUMENT_BYTES, 2048) * MiB,
     // RAR, 7Z and PDF are processed from a full copy held in memory.
-    maxBufferedDocumentBytes: int(env.MAX_BUFFERED_DOCUMENT_MB, 300) * MiB,
+    // RAR/7Z/PDF are processed in memory: about 5x the file size at peak (measured).
+    maxBufferedDocumentBytes: int(env.MAX_BUFFERED_DOCUMENT_MB, 128) * MiB,
     maxEntries: int(env.MAX_ARCHIVE_ENTRIES, 20000),
     maxDirectoryBytes: 32 * MiB,
     maxEntryBytes: int(env.MAX_PAGE_MB, 64) * MiB,
@@ -30,6 +31,8 @@ function documentLimits(env = process.env) {
     maxRenderSide: int(env.MAX_RENDER_SIDE, 6000),
     renderTimeoutMs: int(env.RENDER_TIMEOUT_MS, 30000),
     concurrency: int(env.DOCUMENT_CONCURRENCY, 2),
+    // Decompression and rendering jobs at once per instance, whatever the request concurrency.
+    heavyConcurrency: int(env.HEAVY_DOCUMENT_CONCURRENCY, 1),
     queueLimit: int(env.DOCUMENT_QUEUE, 24),
     memoryCacheBytes: int(env.PAGE_CACHE_MB, 128) * MiB,
     documentCacheBytes: int(env.DOCUMENT_CACHE_MB, 320) * MiB,
