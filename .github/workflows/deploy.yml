@@ -71,12 +71,6 @@ jobs:
     needs: plan
     if: needs.plan.outputs.backend == 'true' || needs.plan.outputs.frontend == 'true' || needs.plan.outputs.rules == 'true'
     runs-on: ubuntu-latest
-    env:
-      VUE_APP_FIREBASE_API_KEY: ${{ vars.VUE_APP_FIREBASE_API_KEY }}
-      VUE_APP_FIREBASE_AUTH_DOMAIN: ${{ vars.VUE_APP_FIREBASE_AUTH_DOMAIN }}
-      VUE_APP_FIREBASE_PROJECT_ID: ${{ vars.VUE_APP_FIREBASE_PROJECT_ID }}
-      VUE_APP_FIREBASE_APP_ID: ${{ vars.VUE_APP_FIREBASE_APP_ID }}
-      VUE_APP_BACKEND_URL: ${{ vars.VUE_APP_BACKEND_URL }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -89,18 +83,29 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run lint -- --no-fix
       - run: npm test
-      - run: npm run -s test:cli
       - run: npm ci --no-audit --no-fund
         working-directory: server
       - run: npm test
         working-directory: server
+      # The CLI loads document libraries from server/node_modules.
+      - run: npm run -s test:cli
+      # Build settings are scoped to the build: tests must not run in cloud mode by accident.
       - name: Production build
+        env:
+          VUE_APP_FIREBASE_API_KEY: ${{ vars.VUE_APP_FIREBASE_API_KEY }}
+          VUE_APP_FIREBASE_AUTH_DOMAIN: ${{ vars.VUE_APP_FIREBASE_AUTH_DOMAIN }}
+          VUE_APP_FIREBASE_PROJECT_ID: ${{ vars.VUE_APP_FIREBASE_PROJECT_ID }}
+          VUE_APP_FIREBASE_APP_ID: ${{ vars.VUE_APP_FIREBASE_APP_ID }}
+          VUE_APP_BACKEND_URL: ${{ vars.VUE_APP_BACKEND_URL }}
         run: |
           for v in VUE_APP_FIREBASE_API_KEY VUE_APP_FIREBASE_AUTH_DOMAIN VUE_APP_FIREBASE_PROJECT_ID VUE_APP_FIREBASE_APP_ID VUE_APP_BACKEND_URL; do
             [ -n "${!v}" ] || { echo "Repository variable $v is not set" >&2; exit 1; }
           done
           npm run build
       - name: Check the built CSP and scan for credentials
+        env:
+          VUE_APP_FIREBASE_AUTH_DOMAIN: ${{ vars.VUE_APP_FIREBASE_AUTH_DOMAIN }}
+          VUE_APP_BACKEND_URL: ${{ vars.VUE_APP_BACKEND_URL }}
         run: |
           node --input-type=module -e "
             import { readFileSync } from 'node:fs';
