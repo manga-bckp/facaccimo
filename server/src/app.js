@@ -597,7 +597,9 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
       const path = url.searchParams.get('path');
       if (path) return { documents: (await documents.documentsAt(objectPath(path))).map((r) => documents.publicRecord(r)) };
       const prefix = objectPath(url.searchParams.get('prefix') || config.imagePrefix);
-      return { documents: (await documents.store.list(prefix)).map((r) => documents.publicRecord(r)) };
+      const LIMIT = 10000;
+      const list = await documents.store.list(prefix, LIMIT);
+      return { documents: list.map((r) => documents.publicRecord(r)), truncated: list.length >= LIMIT };
     })],
     ['GET', /^\/api\/documents\/([A-Za-z0-9_-]{16})$/, withDocs(async ({ url }) => {
       const id = url.pathname.split('/')[3];

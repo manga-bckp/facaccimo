@@ -189,7 +189,9 @@ export default {
         ctx.failures.push('drafts and operations could not be read: ' + e.message);
       }
       try {
-        ctx.documents = (await cloudApi.documents({ prefix: 'manga/' })).documents;
+        const listed = await cloudApi.documents({ prefix: 'manga/' });
+        ctx.documents = listed.documents;
+        if (listed.truncated) ctx.failures.push('more documents than could be listed at once');
       } catch (e) {
         if (e.status !== 503) ctx.failures.push('documents could not be read: ' + e.message);
       }
@@ -228,9 +230,16 @@ export default {
         type: 'error',
       });
       if (!ok) return;
+      // Re-read every reference source now: a publish, draft or import since the
+      // dry run must protect its files.
+      this.cleanupNote = 'Checking references again…';
+      await this.loadSources();
+      this.analyse();
+      const still = new Set(this.result.orphans.filter((o) => o.certain).map((o) => o.path));
+      const skipped = files.filter((f) => !still.has(f.path));
       let done = 0;
       const failed = [];
-      for (const f of files) {
+      for (const f of files.filter((x) => still.has(x.path))) {
         try {
           await cloudApi.remove(f.path, f.generation);
           done++;
@@ -239,7 +248,7 @@ export default {
         }
         this.cleanupNote = `Deleted ${done}/${files.length}`;
       }
-      this.cleanupNote = `Deleted ${done} files${failed.length ? `, ${failed.length} failed (changed or already gone)` : ''}.`;
+      this.cleanupNote = `Deleted ${done} files${failed.length ? `, ${failed.length} failed (changed or already gone)` : ''}${skipped.length ? `, ${skipped.length} kept because they are now referenced or coverage became incomplete` : ''}.`;
       this.picked = new Set();
       this.scan();
     },
