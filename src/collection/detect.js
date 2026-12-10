@@ -106,15 +106,35 @@ function archivesOf(node) {
   return node.files.filter((f) => ARCHIVE_EXTENSIONS.has(extensionOf(f.name))).sort((a, b) => naturalCompare(a.name, b.name));
 }
 
+// A bare number, "Chapter 3", "Ch.3", "Vol 2"…: the name of a chapter or volume
+// folder rather than of a series ("20th Century Boys" is not one).
+export function looksLikeChapterFolder(name) {
+  const base = String(name).trim();
+  return NUM_ONLY_RE.test(base) || CHAPTER_RE.test(base) || (VOLUME_RE.test(base) && !!parseChapterName(base).isVolume);
+}
+
+// What the selected folder is: 'collection' (its subfolders are series) or
+// 'series' (its subfolders are chapters). Picking one series folder must keep
+// the series name, or its chapters become series of their own and collide in
+// storage with every other manga's "1/", "2/"…
+export function selectionKind(entries) {
+  const firsts = new Set(entries.map((e) => e.path.split('/')[0]));
+  if (firsts.size !== 1) return 'collection';
+  const children = new Set(entries.map((e) => e.path.split('/')).filter((p) => p.length >= 3).map((p) => p[1]));
+  if (!children.size || entries.some((e) => e.path.split('/').length === 2 && IMAGE_EXTENSIONS.has(extensionOf(e.path)))) return 'series';
+  return [...children].every(looksLikeChapterFolder) ? 'series' : 'collection';
+}
+
 // Strips the selected folder's own name so choosing ".../manga" does not
-// produce manga/manga/... in storage. A path is kept only if it is a series
-// folder's descendant.
-export function normalizePaths(entries, { rootName } = {}) {
+// produce manga/manga/... in storage. A selected series folder keeps its name.
+// as: 'auto' | 'collection' | 'series'
+export function normalizePaths(entries, { rootName, as = 'auto' } = {}) {
   let root = rootName;
   if (root === undefined) {
     const firsts = new Set(entries.map((e) => e.path.split('/')[0]));
     const deep = entries.every((e) => e.path.split('/').length >= 3);
-    root = firsts.size === 1 && deep ? [...firsts][0] : '';
+    const kind = as === 'auto' ? selectionKind(entries) : as;
+    root = firsts.size === 1 && deep && kind === 'collection' ? [...firsts][0] : '';
   }
   if (!root) return entries;
   return entries.map((e) => ({ ...e, path: e.path.startsWith(root + '/') ? e.path.slice(root.length + 1) : e.path }));
@@ -147,6 +167,9 @@ function detectSeries(name, node) {
     notes: [],
     needsReview: false,
   };
+  if (looksLikeChapterFolder(name)) {
+    series.notes.push(`"${name}" looks like a chapter folder, not a series. If it is a chapter, select its series folder (or choose "one series" above) so its files are stored under the series name.`);
+  }
   const rootImages = imagesOf(node);
   const detailsFile = node.files.find((f) => f.name.toLowerCase() === 'details.json');
   if (detailsFile) series.metadataFile = detailsFile.entry.path;
@@ -325,6 +348,19 @@ export function detectCollection(entries) {
     .map(([name, node]) => detectSeries(name, node))
     .filter((s) => s.chapters.length || s.archives.length);
   return { series, excluded, totals: { images, bytes, series: series.length, chapters: series.reduce((n, s) => n + s.chapters.length, 0) } };
+}
+
+// Detects one series from objects already in storage. items: [{ rel, path, size }]
+// where rel is relative to the series folder and path is the stored object path
+// (without the storage prefix), which pages keep.
+export function detectStoredSeries(name, items) {
+  const root = newNode();
+  for (const it of items) {
+    const parts = it.rel.split('/');
+    if (exclusionReason(it.rel) || parts.some((p) => !p || p === '.' || p === '..')) continue;
+    insert(root, parts, { path: it.path, size: it.size || 0 });
+  }
+  return detectSeries(name, root);
 }
 
 export function chapterKey(ch) {

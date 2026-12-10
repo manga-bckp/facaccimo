@@ -25,18 +25,40 @@
           <label class="btn-cancel file-btn">Choose files or archives<input type="file" multiple accept="image/*,.zip,.cbz,.rar,.cbr,.7z,.cb7,.pdf" hidden @change="onPickFiles"></label>
         </p>
         <p class="help">To resume an interrupted import, choose the same folder again: files already in storage are detected by checksum and skipped.</p>
+        <details class="recover">
+          <summary>Recover from files already in storage</summary>
+          <p class="help">Builds chapters for an existing series from images and documents already uploaded, without uploading anything.
+            Give the series' storage folder (its subfolders are chapters) or one folder per chapter, relative to <code>manga/</code>.</p>
+          <div class="field inline">
+            <label class="label" for="rc-target">Series</label>
+            <select id="rc-target" v-model="recoverForm.target" class="input">
+              <option value="">Choose…</option>
+              <option v-for="e in existingList" :key="e.name" :value="e.name">{{ e.name }}</option>
+            </select>
+          </div>
+          <textarea v-model="recoverForm.folders" class="input" rows="3" aria-label="Storage folders" placeholder="NPC/   or   1/, 2/, 3/"></textarea>
+          <p><button class="btn-primary" :disabled="!recoverForm.target || !recoverForm.folders.trim()" @click="scanStorage">Scan storage</button></p>
+        </details>
       </template>
 
       <p v-if="phase === 'scanning'" role="status">Scanning {{ scanned }} files…</p>
 
       <template v-if="phase === 'preview' && plan">
         <p><b>{{ plan.totals.series }}</b> series, <b>{{ plan.totals.chapters }}</b> chapters, <b>{{ plan.totals.images }}</b> images
-          ({{ gib(plan.totals.bytes) }}). <span v-if="plan.excluded.length">{{ plan.excluded.length }} files excluded
+          ({{ gib(plan.totals.bytes) }})<template v-if="recovery"> already in storage</template>. <span v-if="plan.excluded.length">{{ plan.excluded.length }} files excluded
           <a href="#" @click.prevent="showExcluded = !showExcluded">(show)</a>.</span></p>
         <ul v-if="showExcluded" class="excluded">
           <li v-for="e in plan.excluded.slice(0, 500)" :key="e.path"><code>{{ e.path }}</code> — {{ e.reason }}</li>
           <li v-if="plan.excluded.length > 500">…and {{ plan.excluded.length - 500 }} more</li>
         </ul>
+        <div v-if="lastItems && lastRoot === undefined" class="field inline">
+          <label class="label" for="ci-as">Selected folder is</label>
+          <select id="ci-as" :value="selectionAs" class="input" @change="rescan($event.target.value)">
+            <option value="auto">Detect automatically ({{ detectedAs === 'series' ? 'one series' : 'a collection' }})</option>
+            <option value="series">One series (its subfolders are chapters)</option>
+            <option value="collection">A collection (its subfolders are series)</option>
+          </select>
+        </div>
         <div class="field inline">
           <label class="label" for="ci-policy">When a chapter already exists</label>
           <select id="ci-policy" v-model="policy" class="input">
@@ -95,19 +117,20 @@
             </tbody>
           </table>
         </div>
-        <p><button class="btn-primary" :disabled="!plan.series.some((s) => s.include)" @click="startUpload">Upload selected</button>
+        <p class="help" v-if="policy === 'skip'">Chapters that exist only as empty placeholders are filled; chapters with pages are skipped.</p>
+        <p><button class="btn-primary" :disabled="!plan.series.some((s) => s.include)" @click="startUpload">{{ recovery ? 'Build from stored files' : 'Upload selected' }}</button>
           <button class="btn-cancel" @click="reset">Start over</button></p>
       </template>
 
       <template v-if="phase === 'uploading' || phase === 'done'">
-        <p role="status">
+        <p v-if="queue" role="status">
           {{ stats.done }} uploaded · {{ stats.skipped }} already stored · {{ stats.failed }} failed · {{ stats.conflict }} conflicts
           · {{ gib(stats.bytesDone) }} / {{ gib(stats.bytesTotal) }}
           <template v-if="stats.speed"> · {{ mib(stats.speed) }}/s · {{ eta(stats.eta) }} left</template>
         </p>
-        <progress :value="stats.bytesDone" :max="stats.bytesTotal || 1" class="bar"></progress>
+        <progress v-if="queue" :value="stats.bytesDone" :max="stats.bytesTotal || 1" class="bar"></progress>
         <p v-if="extracting" class="help">Extracting {{ extracting }}…</p>
-        <p v-if="phase === 'uploading'">
+        <p v-if="phase === 'uploading' && queue">
           <button v-if="!queue.paused" class="btn-cancel" @click="queue.pause()">Pause</button>
           <button v-else class="btn-primary" @click="queue.resume()">Resume</button>
           <button class="btn-danger" @click="cancel">Cancel</button>
@@ -129,14 +152,26 @@
             <button class="btn-cancel" @click="resolveAll('skip')">Keep stored files</button>
           </div>
           <h4>Publish</h4>
-          <ul class="report">
-            <li v-for="r in results" :key="r.name"><b>{{ r.name }}</b> {{ r.isNew ? '(new)' : '(update)' }}:
-              {{ r.report.added.length }} added, {{ r.report.replaced.length }} replaced, {{ r.report.appended.length }} appended,
-              {{ r.report.grouped.length }} as new group, {{ r.report.skipped.length }} skipped
-              <span v-if="r.report.incomplete.length" class="help is-danger">· not published (uploads incomplete): {{ r.report.incomplete.join(', ') }}</span>
-            </li>
+          <div v-for="r in results" :key="r.name" class="result">
+            <p><b>{{ r.name }}</b> {{ r.isNew ? '(new)' : '(update)' }}<span v-if="r.sources.length > 1" class="help"> from {{ r.sources.join(', ') }}</span>:
+              {{ r.report.added.length }} added, {{ r.report.filled.length }} filled, {{ r.report.replaced.length }} replaced, {{ r.report.appended.length }} appended,
+              {{ r.report.grouped.length }} as new group, {{ r.report.skipped.length }} skipped, {{ r.report.incomplete.length }} incomplete</p>
+            <table class="table chapters">
+              <thead><tr><th>Ch.</th><th>Pages</th><th>Uploaded</th><th>Already stored</th><th>Failed</th><th>Missing</th><th>In JSON</th><th>Result</th></tr></thead>
+              <tbody>
+                <tr v-for="row in rowCounts(r)" :key="row.series + row.label" :class="{ review: row.problem }">
+                  <td>{{ row.label }}</td><td>{{ row.expected }}</td><td>{{ row.uploaded }}</td><td>{{ row.already }}</td><td>{{ row.failed }}</td>
+                  <td>{{ row.expected - row.stored }}</td><td>{{ row.published }}</td><td>{{ row.state }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <ul v-if="problems.length" class="report">
+            <li v-for="x in problems" :key="x.text" :class="x.kind === 'mismatch' ? 'is-danger' : 'is-warning'">{{ x.text }}</li>
           </ul>
-          <button class="btn-success" :disabled="!results.some((r) => r.changed)" @click="publish">Commit and push to GitHub</button>
+          <p v-if="problems.some((x) => x.kind === 'mismatch')" class="is-danger">The generated JSON does not contain every uploaded page, so it cannot be published. Rescan and try again.</p>
+          <label v-else-if="problems.length" class="checkbox"><input type="checkbox" v-model="allowIncomplete"> Publish the complete chapters; leave the incomplete ones out</label>
+          <p><button class="btn-success" :disabled="!canPublish" @click="publish">Commit and push to GitHub</button></p>
         </template>
       </template>
     </div></div></div>
@@ -184,9 +219,9 @@
 
 <script>
 import { markRaw } from 'vue';
-import { detectCollection, normalizePaths, parseChapterName, EXTRACTABLE_EXTENSIONS, extensionOf } from '@/collection/detect';
+import { detectCollection, detectStoredSeries, normalizePaths, selectionKind, parseChapterName, EXTRACTABLE_EXTENSIONS, extensionOf } from '@/collection/detect';
 import { readArchive } from '@/collection/archives';
-import { buildSeriesJson, parseDetails, seriesFileName, matchExistingSeries } from '@/collection/buildSeries';
+import { buildImportResults, parseDetails, matchExistingSeries } from '@/collection/buildSeries';
 import { planMigration, referencedRepoPaths, parseGitHubImageUrl } from '@/collection/migrate';
 import { UploadQueue, remoteIndex, STATUS } from '@/cloud/uploader';
 import { cloudApi, backendUrl } from '@/cloud/api';
@@ -237,11 +272,29 @@ export default {
       migrating: false,
       op: null,
       resumeOp: null,
+      selectionAs: 'auto',
+      lastItems: null,
+      lastRoot: undefined,
+      recoverForm: { target: '', folders: '' },
+      recovery: false,
+      storedPaths: null,
+      allowIncomplete: false,
     };
   },
   computed: {
     hasExtractChoice() {
       return !!(this.plan && this.plan.series.some((x) => x.archives.some((a) => a.mode === 'extracted')));
+    },
+    detectedAs() {
+      return this.lastItems ? selectionKind(this.lastItems.map((i) => ({ path: i.path }))) : 'collection';
+    },
+    problems() {
+      return this.results.flatMap((r) => r.problems);
+    },
+    canPublish() {
+      if (!this.results.some((r) => r.changed)) return false;
+      if (this.problems.some((x) => x.kind === 'mismatch')) return false;
+      return !this.problems.length || this.allowIncomplete;
     },
     existingList() {
       return this.existing.map((s) => ({ name: s.name, title: s.data && s.data.title }));
@@ -321,7 +374,8 @@ export default {
     modeFor(a) {
       const mode = a.mode || this.storageMode;
       if (mode !== 'extracted') return 'native';
-      return this.extractable(a) ? 'extracted' : 'server-extracted';
+      // Recovered files are already in storage: only the backend can extract them.
+      return this.extractable(a) && !this.recovery ? 'extracted' : 'server-extracted';
     },
     // Indexes uploaded archives/PDFs and turns each into a chapter of document page references.
     async indexDocuments(uploadedPaths) {
@@ -348,7 +402,7 @@ export default {
               });
               this.docs = { ...this.docs, [a.path]: { ...this.docs[a.path], extracted: x.pages.length } };
               // The original was uploaded by this import; remove it unless asked to keep it.
-              if (!this.keepOriginal) await cloudApi.remove(objectPath, undefined, true).catch((e) => this.$message.warning(`${a.path}: extracted, but the original could not be removed (${e.message})`));
+              if (!this.keepOriginal && !this.recovery) await cloudApi.remove(objectPath, undefined, true).catch((e) => this.$message.warning(`${a.path}: extracted, but the original could not be removed (${e.message})`));
               continue;
             }
             this.docs[a.path].pages = doc.pages || [];
@@ -375,7 +429,49 @@ export default {
       e.returnValue = '';
     },
     reset() {
-      Object.assign(this, { phase: 'select', plan: null, queue: null, results: [], files: null });
+      Object.assign(this, { phase: 'select', plan: null, queue: null, results: [], files: null, recovery: false, storedPaths: null, lastItems: null, allowIncomplete: false });
+    },
+    rescan(as) {
+      this.selectionAs = as;
+      this.scanFiles(this.lastItems, this.lastRoot);
+    },
+    // Builds a plan for one existing series from objects already in storage.
+    async scanStorage() {
+      const target = this.recoverForm.target;
+      const folders = this.recoverForm.folders.split(/[\n,]+/).map((f) => f.trim().replace(/^\/+/, '').replace(/^manga\//, '').replace(/\/*$/, '/')).filter((f) => f !== '/');
+      if (folders.some((f) => f.split('/').some((x) => x === '..' || x === '.'))) return this.$message.error('Invalid folder');
+      this.phase = 'scanning';
+      try {
+        const items = [];
+        for (const folder of folders) {
+          const files = [];
+          let pageToken;
+          do {
+            const page = await cloudApi.list(PREFIX + folder, { recursive: '1', limit: 1000, pageToken });
+            files.push(...page.files);
+            pageToken = page.nextPageToken;
+          } while (pageToken);
+          if (!files.length) this.$message.warning(`Nothing stored under ${PREFIX}${folder}`);
+          const rels = files.map((f) => f.path.slice(PREFIX.length + folder.length));
+          // A folder whose files sit in subfolders is a series folder; otherwise it is one chapter.
+          const isSeries = rels.some((r) => r.includes('/'));
+          const name = folder.replace(/\/$/, '').split('/').pop();
+          files.forEach((f, i) => items.push({ rel: isSeries ? rels[i] : `${name}/${rels[i]}`, path: f.path.slice(PREFIX.length), size: f.size }));
+        }
+        await this.repoReferences();
+        const s = detectStoredSeries(target.replace(/\.json$/i, ''), items);
+        Object.assign(s, { include: true, open: true, target, matchNote: 'Recovering from storage' });
+        s.chapters.forEach((c) => { c.include = c.kind !== 'loose'; c.originalGroup = c.group || ''; });
+        s.archives.forEach((a) => { a.include = a.number !== null; });
+        this.storedPaths = markRaw(new Set(items.map((i) => PREFIX + i.path)));
+        this.recovery = true;
+        this.files = markRaw(new Map());
+        this.plan = { series: [s], excluded: [], totals: { series: 1, chapters: s.chapters.length, images: s.chapters.reduce((n, c) => n + c.pages.length, 0), bytes: items.reduce((n, i) => n + (i.size || 0), 0) } };
+        this.phase = 'preview';
+      } catch (e) {
+        this.phase = 'select';
+        this.$message.error('Could not read storage: ' + e.message);
+      }
     },
     onPick(e) {
       this.scanFiles([...e.target.files].map((f) => ({ path: f.webkitRelativePath || f.name, file: f })));
@@ -411,8 +507,10 @@ export default {
     async scanFiles(items, rootName) {
       this.phase = 'scanning';
       this.scanned = items.length;
+      this.lastItems = markRaw(items);
+      this.lastRoot = rootName;
       await new Promise((r) => setTimeout(r));
-      const entries = normalizePaths(items.map((i) => ({ path: i.path, size: i.file.size, file: i.file })), rootName === undefined ? {} : { rootName });
+      const entries = normalizePaths(items.map((i) => ({ path: i.path, size: i.file.size, file: i.file })), rootName === undefined ? { as: this.selectionAs } : { rootName });
       // File objects are only references to the disk; keep them out of Vue's reactivity.
       this.files = markRaw(new Map(entries.map((e) => [e.path, e.file])));
       const result = detectCollection(entries.map(({ path, size }) => ({ path, size })));
@@ -501,6 +599,12 @@ export default {
 
     async startUpload() {
       this.phase = 'uploading';
+      if (this.recovery) {
+        this.op = markRaw(new Operation({ type: 'import', title: `Recover ${this.plan.series[0].target}` }));
+        this.op.update({ status: 'running', phase: 'indexing stored documents', error: '', context: { policy: this.policy, corrections: this.corrections() } });
+        await this.indexDocuments(this.uploadedPaths());
+        return this.finish();
+      }
       const title = `Import ${this.plan.series.filter((x) => x.include).map((x) => x.name).slice(0, 3).join(', ')}${this.plan.series.filter((x) => x.include).length > 3 ? '…' : ''}`;
       this.op = markRaw(this.resumeOp && this.resumeOp.state.type === 'import' ? this.resumeOp : new Operation({ type: 'import', title }));
       this.op.update({ status: 'running', phase: 'uploading', error: '', context: { policy: this.policy, corrections: this.corrections() } });
@@ -567,7 +671,24 @@ export default {
       this.extracting = '';
     },
     uploadedPaths() {
-      return new Set([...this.queue.tasks.filter((t) => t.status === STATUS.DONE || (t.status === STATUS.SKIPPED && t.note === 'Already uploaded')).map((t) => t.path), ...this.serverExtracted]);
+      const tasks = this.queue ? this.queue.tasks : [];
+      return new Set([...tasks.filter((t) => t.status === STATUS.DONE || (t.status === STATUS.SKIPPED && t.note === 'Already uploaded')).map((t) => t.path), ...this.serverExtracted, ...(this.storedPaths || [])]);
+    },
+    // Upload outcome of each page of a result row.
+    rowCounts(result) {
+      const byPath = new Map(((this.queue && this.queue.tasks) || []).map((t) => [t.path, t]));
+      return result.rows.map((row) => {
+        let uploaded = 0;
+        let already = 0;
+        let failed = 0;
+        for (const p of row.objects) {
+          const t = byPath.get(p);
+          if (t && t.status === STATUS.DONE) uploaded++;
+          else if ((t && t.status === STATUS.SKIPPED && t.note === 'Already uploaded') || (this.storedPaths && this.storedPaths.has(p)) || p.startsWith('doc:') || this.serverExtracted.has(p)) already++;
+          else if (t && (t.status === STATUS.FAILED || t.status === STATUS.CONFLICT)) failed++;
+        }
+        return { ...row, uploaded, already: Math.min(already, row.stored), failed, problem: row.state === 'incomplete' || (row.state !== 'skipped' && row.published !== row.expected) };
+      });
     },
     async retryIndexing() {
       await this.indexDocuments(this.uploadedPaths());
@@ -590,7 +711,7 @@ export default {
     finish() {
       window.removeEventListener('beforeunload', this.guard);
       this.phase = 'done';
-      const failedCount = this.queue.tasks.filter((t) => t.status === STATUS.FAILED || t.status === STATUS.CONFLICT).length;
+      const failedCount = (this.queue ? this.queue.tasks : []).filter((t) => t.status === STATUS.FAILED || t.status === STATUS.CONFLICT).length;
       this.checkpoint({ phase: failedCount ? 'uploaded with problems' : 'uploaded, not published', status: failedCount ? 'failed' : 'running' });
       if (this.op) this.op.flush();
       const ok = this.uploadedPaths();
@@ -598,24 +719,16 @@ export default {
       Object.values(this.docs).filter((d) => d.status === 'ready').forEach((d) => {
         for (let i = 1; i <= d.pageCount; i++) ok.add(`doc:${d.id}/${i}`);
       });
-      const taken = new Set(this.existing.map((e) => e.name));
-      this.results = [];
-      for (const s of this.plan.series.filter((x) => x.include)) {
-        const isNew = !s.target;
-        const name = isNew ? seriesFileName(s.title, taken) : s.target;
-        taken.add(name);
-        const detailsText = s.metadataText;
-        const { json, report } = buildSeriesJson(s, {
-          existing: isNew ? null : this.raw[name] || null,
-          policy: this.policy,
-          uploaded: (p) => ok.has(p),
-          gatewayBase: backendUrl,
-          storagePrefix: PREFIX,
-          details: detailsText ? parseDetails(detailsText) : null,
-        });
-        const changed = report.added.length + report.replaced.length + report.appended.length + report.grouped.length > 0;
-        this.results.push({ name, isNew, json, report, changed });
-      }
+      this.allowIncomplete = false;
+      this.results = buildImportResults(this.plan.series.filter((x) => x.include), {
+        existing: (name) => this.raw[name] || null,
+        taken: new Set(this.existing.map((e) => e.name)),
+        details: (s) => (s.metadataText ? parseDetails(s.metadataText) : null),
+        policy: this.policy,
+        uploaded: (p) => ok.has(p),
+        gatewayBase: backendUrl,
+        storagePrefix: PREFIX,
+      });
       this.loadDetails();
     },
     async loadDetails() {
@@ -629,6 +742,7 @@ export default {
       if (again) this.finish();
     },
     publish() {
+      if (!this.canPublish) return;
       const files = this.results.filter((r) => r.changed).map((r) => ({ name: r.name, json: r.json, isNew: r.isNew }));
       this.checkpoint({ phase: 'publishing', context: { ...this.op.state.context, publishing: files.map((f) => f.name) } });
       this.$emit('apply', files, `Import ${files.length} series from cloud storage`, async (ok, error) => {

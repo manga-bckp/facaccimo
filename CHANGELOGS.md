@@ -1,5 +1,9 @@
 # Changelog
 
+12.10.2026 — Add folder import regression tests using the published NPC series as a fixture (tests/unit/collection/importPipeline.spec.js, tests/unit/fixtures/NPC-series.json)
+12.10.2026 — Recover an incomplete import from files already in storage without uploading, keeping existing URLs (src/collection/detect.js, src/pages/CollectionImport.vue, docs/IMPORT.md)
+12.10.2026 — Treat chapters holding only empty placeholders as unpopulated under every policy, build plan entries that target the same series file on one JSON, and verify per-chapter page counts before publishing (src/collection/buildSeries.js, src/pages/CollectionImport.vue, docs/IMPORT.md)
+12.10.2026 — Keep a selected series folder as the series when its subfolders are chapters, add a Selected folder is choice, and flag chapter-like series names, so chapters are no longer imported as separate series under manga/1/, manga/2/… (src/collection/detect.js, src/pages/CollectionImport.vue, docs/IMPORT.md)
 12.09.2026 — Replace the dark favicon with an accent-coloured open-book SVG icon and matching 16/32/48 px ICO so the tab icon is visible on dark browser themes (public/favicon.svg, public/favicon.ico, public/index.html)
 12.09.2026 — Route metadata and import requests through an owner-only backend relay in cloud mode, so the hosted app no longer needs the local CORS proxy (server/src/relay.js, server/src/app.js, server/src/index.js, server/test/relay.test.js, src/CorsProxy.js, tests/unit/cloud/corsProxyCloud.spec.js, README.md)
 12.09.2026 — Return the GitHub noreply address when the stored token cannot read e-mail addresses instead of failing with 404 (server/src/github.js, server/test/services.test.js)
