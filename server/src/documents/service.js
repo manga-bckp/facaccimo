@@ -10,7 +10,7 @@ const { DocumentError } = require('./limits');
 const { readCentralDirectory, readEntry } = require('./zip');
 const { openRar, open7z, safeEntryName } = require('./archives');
 const { PdfEngine } = require('./pdf');
-const { sniffDocument, pagesFromEntries } = require('./formats');
+const { sniffDocument, pagesFromEntries, documentTypeForName } = require('./formats');
 
 const CACHE_VERSION = 1;
 const RECORD_TTL_MS = 60 * 1000;
@@ -397,6 +397,38 @@ function createDocuments({ bucket, store, limits, config, log = console, sniffIm
     return { id, folder, pages: written };
   }
 
+  // Compares documents stored under `prefix` with their records using listing
+  // metadata only (generation, MD5): nothing is downloaded or indexed here.
+  async function sync(prefix) {
+    const objects = new Map();
+    let pageToken;
+    do {
+      const [batch, next] = await bucket.getFiles({ prefix, autoPaginate: false, maxResults: 1000, pageToken });
+      for (const f of batch) {
+        if (!documentTypeForName(f.name) || f.name.startsWith(cachePrefix)) continue;
+        const meta = f.metadata && f.metadata.generation ? f.metadata : (await f.getMetadata())[0];
+        objects.set(f.name, meta);
+      }
+      pageToken = next && next.pageToken;
+    } while (pageToken);
+    const records = (await store.list(prefix, 10000)).filter((r) => r.status !== 'deleted');
+    const byPath = new Map(records.map((r) => [r.path, r]));
+    const items = [];
+    for (const [path, meta] of objects) {
+      const r = byPath.get(path);
+      const base = { path, size: Number(meta.size), generation: String(meta.generation) };
+      if (!r) items.push({ ...base, state: 'new' });
+      else if (r.status === 'failed') items.push({ ...base, state: 'failed', id: r.id, error: r.error });
+      else if (r.generation === String(meta.generation) && r.status === 'ready') items.push({ ...base, state: 'unchanged', id: r.id, pageCount: r.pageCount });
+      else if (r.md5 && r.md5 === meta.md5Hash) items.push({ ...base, state: 'identical', id: r.id, pageCount: r.pageCount });
+      else items.push({ ...base, state: 'changed', id: r.id, pageCount: r.pageCount });
+    }
+    for (const r of records) if (!objects.has(r.path)) items.push({ path: r.path, state: 'missing', id: r.id, pageCount: r.pageCount });
+    const counts = {};
+    for (const i of items) counts[i.state] = (counts[i.state] || 0) + 1;
+    return { prefix, counts, items: items.sort((a, b) => a.path.localeCompare(b.path)) };
+  }
+
   async function clearCache(id) {
     invalidate(id);
     let removed = 0;
@@ -431,7 +463,7 @@ function createDocuments({ bucket, store, limits, config, log = console, sniffIm
     }
   }
 
-  return { index, page, record, publicRecord, clearCache, extractTo, onMove, documentsAt, markDeleted, invalidate, stats, store, normalizeRender, ID_RE };
+  return { index, page, record, publicRecord, clearCache, extractTo, sync, onMove, documentsAt, markDeleted, invalidate, stats, store, normalizeRender, ID_RE };
 }
 
 module.exports = { createDocuments, normalizeRender, ByteLru, Gate, DEFAULT_RENDER };

@@ -592,6 +592,7 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
       if (!documentTypeForName(path)) throw new HttpError(415, 'Not an archive or PDF');
       return documents.index(path, { render: b.render, uploadedBy: claims.uid });
     })],
+    ['GET', '/api/documents/sync', withDocs(async ({ url }) => documents.sync(objectPath(url.searchParams.get('prefix') || config.imagePrefix)))],
     ['GET', '/api/documents', withDocs(async ({ url }) => {
       const path = url.searchParams.get('path');
       if (path) return { documents: (await documents.documentsAt(objectPath(path))).map((r) => documents.publicRecord(r)) };

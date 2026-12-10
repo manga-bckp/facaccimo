@@ -73,6 +73,18 @@
         <p v-if="cleanupNote" role="status">{{ cleanupNote }}</p>
         <p class="help">Unfinished resumable uploads are not listed as objects; Cloud Storage expires them after a week.</p>
       </template>
+
+      <h4>Archives and PDFs in storage</h4>
+      <p class="help">Compares stored archives and PDFs with their indexes using listing data only. Runs only when you ask.</p>
+      <button class="btn-cancel" :disabled="syncing" @click="syncDocuments">{{ syncing ? 'Checking…' : 'Check documents' }}</button>
+      <template v-if="docSync">
+        <p role="status">{{ Object.entries(docSync.counts).map(([k, v]) => v + ' ' + syncLabels[k]).join(' · ') || 'No archives or PDFs found' }}</p>
+        <button v-if="toIndex.length" class="btn-primary" :disabled="syncing" @click="indexNew">Index {{ toIndex.length }} new or failed</button>
+        <ul class="sync-list">
+          <li v-for="i in docSync.items.filter((x) => x.state !== 'unchanged')" :key="i.path"><code>{{ i.path }}</code> — {{ syncLabels[i.state] }}<span v-if="i.error"> ({{ i.error }})</span><span v-if="i.note"> · {{ i.note }}</span></li>
+        </ul>
+        <p class="help">Changed documents are reindexed from the storage browser, which shows which published pages would change before anything is replaced. Missing documents keep their records so published pages answer “not found” rather than another file.</p>
+      </template>
     </div></div></div>
   </div>
 </template>
@@ -95,9 +107,14 @@ export default {
       sources: { drafts: 0, operations: 0, documents: 0, aliases: 0 }, context: null,
       usdToBrl: prefs.usdToBrl || 5.4, reads: prefs.monthlyPageReads || 2000,
       lastScan: (account.settings && account.settings.lastScan) || null,
+      syncing: false, docSync: null,
+      syncLabels: { new: 'new (not indexed)', unchanged: 'unchanged', identical: 're-uploaded with identical bytes', changed: 'changed content', missing: 'missing from storage', failed: 'indexing failed' },
     };
   },
   computed: {
+    toIndex() {
+      return this.docSync ? this.docSync.items.filter((i) => ['new', 'failed', 'identical'].includes(i.state)) : [];
+    },
     cost() {
       const t = this.result ? this.result.totals : { bytes: 0, files: 0 };
       return estimateCost({ bytes: t.bytes, files: t.files, monthlyPageReads: this.reads, usdToBrl: this.usdToBrl });
@@ -109,6 +126,30 @@ export default {
     coverage() { this.picked = new Set(); this.analyse(); },
   },
   methods: {
+    async syncDocuments() {
+      this.syncing = true;
+      try {
+        this.docSync = await cloudApi.syncDocuments('manga/');
+      } catch (e) {
+        this.$message.error(e.message);
+      } finally {
+        this.syncing = false;
+      }
+    },
+    // Indexes one at a time; identical re-uploads only refresh their record.
+    async indexNew() {
+      this.syncing = true;
+      for (const i of this.toIndex) {
+        try {
+          const d = await cloudApi.indexDocument(i.path);
+          Object.assign(i, { state: 'unchanged', id: d.id, pageCount: d.pageCount, note: `${d.pageCount} pages` });
+        } catch (e) {
+          Object.assign(i, { state: 'failed', error: e.message });
+        }
+      }
+      this.docSync.counts = this.docSync.items.reduce((c, i) => ({ ...c, [i.state]: (c[i.state] || 0) + 1 }), {});
+      this.syncing = false;
+    },
     gib: (b) => (b / 1024 ** 3).toFixed(2) + ' GiB',
     mib: (b) => (b / 1024 ** 2).toFixed(1) + ' MiB',
     kib: (b) => (b / 1024).toFixed(0) + ' KiB',
@@ -211,4 +252,5 @@ export default {
 .narrow { width: 7em; display: inline-block; }
 .list { max-height: 260px; overflow: auto; font-size: 12px; }
 .is-warning { color: var(--warning, #d4a72c); }
+.sync-list { max-height: 240px; overflow: auto; font-size: 13px; }
 </style>

@@ -483,3 +483,22 @@ test('extracted mode on the server: pages written as images, never overwriting',
   ctx.bucket.put('manga/S/Other/01.jpg', jpeg(9));
   assert.strictEqual((await ex({ folder: 'manga/S/Other' })).status, 409, 'different existing file is not overwritten');
 });
+
+test('storage sync finds new, unchanged, re-uploaded, changed and missing documents without downloading', async (t) => {
+  const ctx = await start({ FIRESTORE_ENABLED: '1' });
+  t.after(() => ctx.server.close());
+  const z = (tag) => makeZip([{ name: '1.jpg', data: jpeg(tag) }]);
+  for (const n of ['a', 'b', 'c', 'd']) ctx.bucket.put(`manga/S/${n}.cbz`, z(n.charCodeAt(0)));
+  for (const n of ['b', 'c', 'd']) await ctx.index(`manga/S/${n}.cbz`);
+  ctx.bucket.put('manga/S/c.cbz', z('c'.charCodeAt(0))); // same bytes, new generation
+  ctx.bucket.put('manga/S/d.cbz', z(1)); // different content
+  ctx.bucket.objects.delete('manga/S/b.cbz');
+  ctx.bucket.put('manga/S/x.cbz', z(2));
+  ctx.bucket.put('manga/S/page.jpg', jpeg(3));
+  const before = { ...ctx.bucket.reads };
+  const r = await (await ctx.api('/api/documents/sync?prefix=' + encodeURIComponent('manga/S/'))).json();
+  assert.deepStrictEqual(Object.fromEntries(r.items.map((i) => [i.path.split('/').pop(), i.state])), { 'a.cbz': 'new', 'b.cbz': 'missing', 'c.cbz': 'identical', 'd.cbz': 'changed', 'x.cbz': 'new' });
+  assert.deepStrictEqual(ctx.bucket.reads, before, 'listing only');
+  assert.strictEqual((await ctx.api('/api/documents/sync?prefix=../', 'GET', undefined)).status, 400);
+  assert.strictEqual((await ctx.api('/api/documents/sync', 'GET', undefined, 'stranger')).status, 403);
+});

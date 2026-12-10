@@ -71,6 +71,7 @@ export const cloudApi = {
   extractDocument: (id, folder) => cloudRequest(`/api/documents/${encodeURIComponent(id)}/extract`, { method: 'POST', body: { folder } }),
   clearDocumentCache: (id) => cloudRequest(`/api/documents/${encodeURIComponent(id)}/cache`, { method: 'DELETE' }),
   originalDocument: (id) => cloudRequest(`/api/documents/${encodeURIComponent(id)}/original`),
+  syncDocuments: (prefix) => cloudRequest('/api/documents/sync', { query: { prefix } }),
   documentStats: () => cloudRequest('/api/documents/stats'),
   search: (prefix, q, pageToken, opts = {}) => cloudRequest('/api/search', { query: { prefix, q, pageToken }, signal: opts.signal }),
 };
