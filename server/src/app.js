@@ -637,6 +637,7 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
     ...((services.github && services.github.routes) || []),
     ...((services.settings && services.settings.routes) || []),
     ...((services.discord && services.discord.routes) || []),
+    ...((services.relay && services.relay.routes) || []),
     ...((services.extra && services.extra.routes) || []),
   ];
 
@@ -653,7 +654,8 @@ function createApp({ config, bucket, verifyIdToken, services = {}, aliases = nul
     const route = findRoute(req.method, url.pathname);
     if (!route) throw new HttpError(404, 'Not found');
     const claims = await requireOwner(req);
-    const result = await route[2]({ req, res, url, claims, body: () => readJson(req) });
+    const result = await route[2]({ req, res, url, claims, headers, body: () => readJson(req) });
+    if (result && result.handled) return;
     if (result && result.binary) return sendPage(req, res, result.binary, headers);
     send(res, 200, result, headers);
   }

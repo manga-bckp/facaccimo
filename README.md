@@ -62,6 +62,11 @@ npm run proxy       # dev-cors-proxy.js, listens on http://localhost:3000
 
 The address is configured in `src/CorsProxy.js` (`URL` and `DEV_URL`, both `http://localhost:3000`). The app checks the proxy on load and warns if it is unreachable.
 
+The local proxy is only for local and desktop mode. The cloud build (Firebase Hosting) needs no proxy:
+git goes through the backend's `/git/` relay, and metadata and import requests (MangaDex, MangaBaka,
+Imgur, Reddit, Google Drive) go through the backend's owner-only `/api/relay`. The relay accepts
+`https` URLs to the hosts listed in `server/src/relay.js` only, and forwards no browser headers.
+
 ## Building and deploying
 
 ```bash

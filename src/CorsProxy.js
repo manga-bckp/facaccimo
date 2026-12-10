@@ -1,4 +1,18 @@
 import allowedHosts from '../allowed-hosts.json';
+import { deploymentMode, idToken } from '@/cloud/auth';
+import { backendUrl } from '@/cloud/api';
+
+// In cloud mode the backend relay (/api/relay) replaces the local proxy; it sends
+// no browser headers upstream and allows only provider hosts.
+const CLOUD = () => deploymentMode === 'cloud';
+
+async function relayFetch(url, signal) {
+    const target = backendUrl + '/api/relay?url=' + encodeURIComponent(url);
+    for (let attempt = 0; ; attempt++) {
+        const res = await fetch(target, { headers: { Authorization: 'Bearer ' + await idToken(attempt > 0) }, signal });
+        if (res.status !== 401 || attempt > 0) return res;
+    }
+}
 
 export default class CorsProxy {
 
@@ -46,9 +60,10 @@ export default class CorsProxy {
         }
         // Fallback timeout when AbortController is unavailable.
         let timeoutHandle = null;
-        const fetchPromise = fetch(CorsProxy.getProxyUrl() + '/' + encodeURIComponent(normalized), {
+        const signal = controller ? controller.signal : undefined;
+        const fetchPromise = CLOUD() ? relayFetch(url.trim(), signal) : fetch(CorsProxy.getProxyUrl() + '/' + encodeURIComponent(normalized), {
             headers: headers,
-            signal: controller ? controller.signal : undefined
+            signal
         });
         const timeoutPromise = controller ? null : new Promise((_, reject) => {
             timeoutHandle = setTimeout(() => reject(new Error('timeout')), timeoutMs);
@@ -62,7 +77,8 @@ export default class CorsProxy {
             if (timer) clearTimeout(timer);
             if (timeoutHandle) clearTimeout(timeoutHandle);
             if (error && (error.name === 'AbortError' || error.message === 'timeout')) {
-                throw new Error('The CORS proxy did not answer within ' + Math.round(timeoutMs / 1000) +
+                throw new Error(CLOUD() ? 'The backend did not answer within ' + Math.round(timeoutMs / 1000) + 's.'
+                    : 'The CORS proxy did not answer within ' + Math.round(timeoutMs / 1000) +
                     's. Is it running at ' + CorsProxy.getProxyUrl() + '?');
             }
             throw error;
@@ -93,6 +109,7 @@ export default class CorsProxy {
     }
 
     static isAvailable() {
+        if (CLOUD()) return Promise.resolve(true);
         // Keep the startup check short so a missing proxy does not delay the UI.
         // Probe a lightweight, always-allowlisted host instead of the heavy
         // github.com landing page to avoid false negatives on slow networks.

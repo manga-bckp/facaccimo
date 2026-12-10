@@ -10,6 +10,7 @@ const { createApp } = require('./app');
 const { SecretStore } = require('./secrets');
 const { createGitHub } = require('./github');
 const { createDiscord } = require('./discord');
+const { createRelay } = require('./relay');
 const { firestoreDeliveryStore } = require('./deliveries');
 const { createSettings } = require('./settings');
 const { firestoreAliasStore, aliasResolver } = require('./aliases');
@@ -37,6 +38,7 @@ const secrets = new SecretManagerServiceClient();
 const services = {
   github: createGitHub({ store: new SecretStore(secrets, config.projectId, config.githubSecret) }),
   discord: createDiscord({ store: new SecretStore(secrets, config.projectId, config.discordSecret) }),
+  relay: createRelay(),
 };
 let aliases = null;
 let documents = null;
